@@ -16,47 +16,6 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 
 **核心价值**：换会话、隔天继续，pi 依然"记得"这个项目之前做过什么、决定过什么。
 
-## 安装方法
-
-### 首次安装
-
-将 `src/` 下的 `.ts` 文件复制到 pi 全局扩展目录，并构建/拷贝 `ui/` 前端：
-
-```bash
-# Windows
-Copy-Item "E:/Desk/dev/pi-mem/src/*.ts" "$env:USERPROFILE/.pi/agent/extensions/pi-mem/"
-# ui 前端（需要 Node >= 18，构建产物 bundle.js 会被拷贝，运行期零依赖）
-cd ui; npm install; npm run build; cd ..
-Copy-Item "E:/Desk/dev/pi-mem/ui" "$env:USERPROFILE/.pi/agent/extensions/pi-mem/" -Recurse
-
-# Linux/macOS
-mkdir -p ~/.pi/agent/extensions/pi-mem
-cp src/*.ts ~/.pi/agent/extensions/pi-mem/
-cd ui && npm install && npm run build && cd ..
-cp -r ui ~/.pi/agent/extensions/pi-mem/
-```
-
-然后在 pi 中执行 `/reload` 热加载。
-
-**运行期零依赖**：`ui/` 只在构建时需要 npm（react/esbuild），构建产物 `bundle.js` 直接随扩展运行，pi 会话内不需要 `npm install`（Node 内置 sqlite，Node >= 23.6）。
-
-> `ui/` 目录含 `package.json` 但**不含 `pi` 字段**，pi 的扩展发现机制不会把它当作扩展加载，安全。
-
-### 更新（源码变更后）
-
-```bash
-# 同步源码到安装目录，然后 /reload
-Copy-Item "E:/Desk/dev/pi-mem/src/*.ts" "$env:USERPROFILE/.pi/agent/extensions/pi-mem/"
-```
-
-> 注意：安装副本是**复制**关系，不是链接。修改源码后需手动同步。`ui/` 源码变更后需重新 `npm run build` 并拷贝 `ui/bundle.js`（web 服务器每次请求实时读盘，无需重启即可看到新构建）。
-
-### 快速试用（不安装）
-
-```bash
-pi -e ./src/index.ts
-```
-
 ## 使用方法
 
 ### ① 命令（在 pi 对话框输入）
@@ -92,7 +51,7 @@ pi -e ./src/index.ts
 
 | 键 | 默认值 | 含义 |
 |----|--------|------|
-| `summaryModel` | `""` | 总结用模型；空 = 当前会话模型；可指定如 `"deepseek/deepseek-v4-flash"` 省钱 |
+| `summaryModel` | `""` | 总结用模型；空 = 当前会话模型； |
 | `maxSummariesInjected` | `5` | 每次注入的会话总结条数 |
 | `maxObservationsInjected` | `5` | 每次注入的相关观察条数 |
 | `enabled` | `true` | 注入开关 |
@@ -160,8 +119,6 @@ pi -e ./src/index.ts
 | 页面提示 bundle.js 404 | `ui/` 未构建或未拷贝。`cd ui && npm install && npm run build`，重启 pi |
 | 端口被占 | 自动回退随机端口；或设 `webPort` / `PI_MEM_WEB_PORT` |
 | 关闭 pi 会话后页面打不开 | **预期行为**：服务随 pi 会话存活。重新开 pi + `/mem web` |
-
-与 claude-mem 的差异：无 Prompts 页；进程内、仅 localhost、随 pi 会话结束而停止；端口默认 37702。
 
 ### ⑤ 记忆隔离规则
 
