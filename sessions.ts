@@ -3,7 +3,7 @@
 import { readdirSync, openSync, readSync, closeSync, statSync, existsSync, readFileSync } from "node:fs";
 import { join, basename } from "node:path";
 import { spawnSync } from "node:child_process";
-import { getAgentSessionsDir } from "./config.ts";
+import { getAgentSessionsDir, getDataDir } from "./config.ts";
 
 export interface AgentSessionMeta {
   file: string;
@@ -49,6 +49,25 @@ function hasTrashCli(): boolean {
   }
 }
 
+function hasSqlite3Cli(): boolean {
+  try {
+    return spawnSync("sh", ["-c", "command -v sqlite3"], { stdio: "ignore" }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+// 删除命令 = 删会话文件 + 清理 mem.db 中该会话的记忆（总结 + 观察）。
+// 用户复制 rm 命令时本能预期"痕迹都消失"；记忆存于独立数据库，必须一并删除。
+// SQL 字符串内单引号转义为 ''；外层双引号内无需转义（不经过 shell 的单引号层）。
+export function buildDeleteCmd(file: string, useTrash: boolean, useSqlite3: boolean, dbPath: string): string {
+  const rmCmd = (useTrash ? "trash " : "rm ") + shellQuote(file);
+  if (!useSqlite3) return rmCmd; // 无 sqlite3 CLI：仅删文件，记忆保留（文档注明）
+  const esc = file.replace(/'/g, "''");
+  const sql = `PRAGMA busy_timeout=5000; DELETE FROM sessions WHERE session_file='${esc}'; DELETE FROM observations WHERE session_file='${esc}';`;
+  return `${rmCmd} && sqlite3 ${shellQuote(dbPath)} "${sql}"`;
+}
+
 function safeParse(line: string): Record<string, unknown> | null {
   try {
     const v = JSON.parse(line);
@@ -92,7 +111,7 @@ function decodeDirName(name: string): string {
   return inner.replace(/-/g, "/");
 }
 
-function scanSessionFile(file: string, useTrash: boolean, currentSessionFile?: string): { meta: AgentSessionMeta; headerCwd: string } | null {
+function scanSessionFile(file: string, useTrash: boolean, useSqlite3: boolean, dbPath: string, currentSessionFile?: string): { meta: AgentSessionMeta; headerCwd: string } | null {
   const head = readHead(file);
   if (head === null) return null;
   const lines = head.split("\n");
@@ -115,7 +134,7 @@ function scanSessionFile(file: string, useTrash: boolean, currentSessionFile?: s
       messageCount: lines.length - 1, // 近似：64KB 内行数（含可能的半行）
       sizeBytes,
       resumeCmd: `pi --session ${shellQuote(file)}`,
-      deleteCmd: (useTrash ? "trash" : "rm") + " " + shellQuote(file),
+      deleteCmd: buildDeleteCmd(file, useTrash, useSqlite3, dbPath),
       isCurrent: file === currentSessionFile,
     },
     headerCwd: typeof header.cwd === "string" ? header.cwd : "",
@@ -126,6 +145,8 @@ export function listAgentSessions(opts: { sessionDir?: string; currentSessionFil
   const root = opts.sessionDir ?? getAgentSessionsDir();
   if (!existsSync(root)) return { projects: [] };
   const useTrash = hasTrashCli(); // 每次 listAgentSessions 调用检测一次（spec 全局约束）
+  const dbPath = join(getDataDir(), "mem.db");
+  const useSqlite3 = hasSqlite3Cli() && existsSync(dbPath); // 检测一次；db 不存在则跳过记忆清理
   const projects: AgentProjectGroup[] = [];
   for (const dirEntry of readdirSync(root, { withFileTypes: true })) {
     if (!dirEntry.isDirectory() || dirEntry.name === "subagent") continue;
@@ -135,7 +156,7 @@ export function listAgentSessions(opts: { sessionDir?: string; currentSessionFil
     for (const f of readdirSync(dir)) {
       if (!f.endsWith(".jsonl")) continue;
       const file = join(dir, f);
-      const scanned = scanSessionFile(file, useTrash, opts.currentSessionFile);
+      const scanned = scanSessionFile(file, useTrash, useSqlite3, dbPath, opts.currentSessionFile);
       if (!scanned) continue;
       if (!headerCwd && scanned.headerCwd) headerCwd = scanned.headerCwd;
       sessions.push(scanned.meta);

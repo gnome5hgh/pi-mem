@@ -182,7 +182,7 @@ test("server SSE delivers broadcast frames", async () => {
 
 // ---------- agent sessions ----------
 
-import { listAgentSessions, buildPreview } from "./sessions.ts";
+import { listAgentSessions, buildPreview, buildDeleteCmd } from "./sessions.ts";
 
 function makeSessionDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "pimem-sess-"));
@@ -216,7 +216,8 @@ test("listAgentSessions groups by project, sorts desc, builds commands", () => {
   assert.equal(a.sessions[0].epoch, Date.parse("2026-08-02T00:00:00.000Z"));
   assert.equal(a.sessions[1].summary, "hello world");
   assert.equal(a.sessions[1].messageCount, 1);
-  assert.equal(a.sessions[0].deleteCmd, `rm '${a.sessions[0].file}'`);
+  assert.equal(a.sessions[0].deleteCmd.startsWith("rm '"), true);
+  assert.ok(a.sessions[0].deleteCmd.includes(a.sessions[0].file), "delete cmd contains the file path");
   assert.equal(a.sessions[0].resumeCmd, `pi --session '${a.sessions[0].file}'`);
 });
 
@@ -233,6 +234,17 @@ test("listAgentSessions skips bad files and subagent, empty dir returns []", () 
   assert.equal(projects[0].sessions[0].id, "uuid");
   const empty = listAgentSessions({ sessionDir: join(dir, "nonexistent") });
   assert.deepEqual(empty.projects, []);
+});
+
+test("buildDeleteCmd combines rm + memory cleanup, falls back without sqlite3", () => {
+  const file = "/x/y/2026-01-01.jsonl";
+  const db = "/data/mem.db";
+  const full = buildDeleteCmd(file, false, true, db);
+  assert.equal(full, `rm '/x/y/2026-01-01.jsonl' && sqlite3 '/data/mem.db' "PRAGMA busy_timeout=5000; DELETE FROM sessions WHERE session_file='/x/y/2026-01-01.jsonl'; DELETE FROM observations WHERE session_file='/x/y/2026-01-01.jsonl';"`);
+  assert.equal(buildDeleteCmd(file, true, false, db), `trash '/x/y/2026-01-01.jsonl'`);
+  // 路径含单引号：SQL 字符串内转义为 ''
+  const quote = buildDeleteCmd("/o'brien/s.jsonl", false, true, db);
+  assert.ok(quote.includes("session_file='/o''brien/s.jsonl'"), "SQL single-quote escaping");
 });
 
 test("listAgentSessions marks current session and fallback-decodes dir name", () => {
