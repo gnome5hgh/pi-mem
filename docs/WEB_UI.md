@@ -83,7 +83,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 **典型用法**：隔天回来，浏览 Summaries 快速回顾这个项目之前做到哪了。
 
-### 3.4 Sessions（pi 会话管理）
+### 3.3 Sessions（pi 会话管理）
 
 管理 pi agent 的历史会话记录（读取 `~/.pi/agent/sessions/` 下的会话文件，**不涉及** pi-mem 记忆库）。
 
@@ -94,7 +94,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
   - **Copy delete cmd**：复制删除命令（检测到 `trash` CLI 时用 `trash`，否则 `rm`）到剪贴板。
 - 排除 `subagent/` 子目录；损坏的会话文件自动跳过。
 
-### 3.5 Search（全文搜索）
+### 3.4 Search（全文搜索）
 
 基于 SQLite FTS5 的全文搜索，同时覆盖观察与总结。
 
@@ -106,7 +106,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 - 用 2-4 个**具体名词**效果最好："auth token" 远强于 "那个东西怎么修的"。
 - 空关键词返回空结果。
 
-### 3.6 Timeline（时间线）
+### 3.5 Timeline（时间线）
 
 合并的**时间倒序**信息流：会话总结 + 近期观察（每页 30 条）。
 
@@ -114,7 +114,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 - 顶部横幅再次说明：观察会被总结清理，时间线上持久的记录是会话总结。
 - 翻页：`‹ Prev` / `Next ›`（只显示页码，无总数）。
 
-### 3.7 Projects（项目）
+### 3.6 Projects（项目）
 
 所有项目的记忆统计表：
 
@@ -126,7 +126,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 记忆按项目隔离——项目 A 的记忆不会污染项目 B。
 
-### 3.8 Settings（设置）
+### 3.7 Settings（设置）
 
 可视化编辑 `~/.pi-mem/settings.json`，点 **Save** 保存，成功后显示"Saved HH:MM:SS"，校验失败显示红色错误。
 
@@ -141,7 +141,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 > 保存 `webPort` 后需重启服务才生效：`/mem web off` 再 `/mem web`。
 
-### 3.9 Logs（日志）
+### 3.8 Logs（日志）
 
 滚动查看 `~/.pi-mem/logs/pi-mem.log` 末尾 300 行。
 
