@@ -319,6 +319,11 @@ test("server /api/agent-sessions routes: token-gated, list, preview, errors", as
     assert.equal(missing.status, 404);
     const noFile = await fetch(`${base}/api/agent-sessions/preview?session=${token}`);
     assert.equal(noFile.status, 400);
+    // 路径穿越防护：sessions 目录之外的真实文件必须 404（存在性检查不会拦，因为文件存在）
+    const outside = join(dir, "secret.txt");
+    writeFileSync(outside, "secret data");
+    const traversal = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(outside)}`);
+    assert.equal(traversal.status, 404);
   } finally {
     handle.close();
     store.close();

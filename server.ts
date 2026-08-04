@@ -3,12 +3,12 @@
 // Patterned after pi-web-access's curator-server.ts: node:http, SSE, and
 // ?session=<token> gating. No pi runtime imports — independently testable.
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { MemStore, Observation, SessionSummary } from "./store.ts";
-import { loadConfig, saveConfig, getDataDir, log, type PiMemConfig } from "./config.ts";
+import { loadConfig, saveConfig, getDataDir, getAgentSessionsDir, log, type PiMemConfig } from "./config.ts";
 import { buildFtsMatch } from "./search.ts";
 import { listAgentSessions, buildPreview } from "./sessions.ts";
 
@@ -343,8 +343,16 @@ export function startMemWebServer(opts: StartMemWebServerOptions): Promise<MemWe
           sendJson(res, 400, { ok: false, error: "file parameter required" });
           return;
         }
+        // 路径包含性校验：file 参数来自客户端，即使 API 有 token 门控也限制在
+        // agent sessions 目录内，防路径穿越（spec 边界与错误处理）。
+        const resolved = resolve(file);
+        const root = resolve(getAgentSessionsDir());
+        if (resolved !== root && !resolved.startsWith(root + sep)) {
+          sendJson(res, 404, { ok: false, error: "session file not found" });
+          return;
+        }
         try {
-          sendJson(res, 200, { ok: true, data: buildPreview(file) });
+          sendJson(res, 200, { ok: true, data: buildPreview(resolved) });
         } catch {
           sendJson(res, 404, { ok: false, error: "session file not found" });
         }
