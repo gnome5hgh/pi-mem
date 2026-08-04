@@ -306,7 +306,7 @@ function SessionsTab({ api }) {
             {p.sessions.map((s) => (
               <div key={s.file} className={"sess-item" + (selected === s.file ? " selected" : "")} onClick={() => setSelected(s.file)}>
                 <div className="sess-summary">{s.summary || "(no user message)"}</div>
-                <div className="muted small nowrap">{fmtTime(s.epoch)} · {new Date(s.sizeBytes).toLocaleString().split(",").pop()} · {s.messageCount} msgs{s.isCurrent && <span className="badge-cur">current</span>}</div>
+                <div className="muted small nowrap">{fmtTime(s.epoch)} · {(s.sizeBytes / 1024).toFixed(0) + " KB"} · {s.messageCount} msgs{s.isCurrent && <span className="badge-cur">current</span>}</div>
               </div>
             ))}
           </div>
@@ -315,7 +315,7 @@ function SessionsTab({ api }) {
       <div className="sessions-preview">
         {!selected && <div className="empty">Select a session to preview.</div>}
         {previewError && <ErrorBanner msg={previewError} />}
-        {selected && !previewError && (
+        {selected && (
           <div className="cmd-bar">
             <code title={selected}>{selected}</code>
             <button onClick={() => copy(current && current.file === selected ? current.resumeCmd : allSessions.find((s) => s.file === selected)?.resumeCmd, "resume")}>
