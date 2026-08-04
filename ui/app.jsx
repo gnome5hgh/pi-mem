@@ -34,6 +34,16 @@ function Pager({ offset, limit, total, onChange }) {
   );
 }
 
+function Field({ label, text }) {
+  if (!text) return null;
+  return (
+    <div className="field">
+      <div className="flabel">{label}</div>
+      <pre>{text}</pre>
+    </div>
+  );
+}
+
 // Shared paginated fetch for the list tabs.
 function usePaged(api, path, project, limit) {
   const [data, setData] = useState(null);
@@ -125,6 +135,40 @@ function ObservationsTab({ api, project }) {
           ))}
         </tbody>
       </table>
+      <Pager offset={offset} limit={limit} total={data.total} onChange={setOffset} />
+    </div>
+  );
+}
+
+function SummariesTab({ api, project }) {
+  const limit = 20;
+  const { data, error, offset, setOffset } = usePaged(api, "/api/sessions", project, limit);
+  const [expanded, setExpanded] = useState({});
+  if (error) return <ErrorBanner msg={error} />;
+  if (!data) return <div className="empty">Loading…</div>;
+  if (data.items.length === 0) return <div className="empty">No summaries yet.</div>;
+  return (
+    <div>
+      {data.items.map((s) => {
+        const open = !!expanded[s.id];
+        return (
+          <div className="card" key={s.id}>
+            <div className="card-head" onClick={() => setExpanded({ ...expanded, [s.id]: !open })}>
+              <strong>{s.request || "(no request)"}</strong>
+              <span className="muted small nowrap">{fmtTime(s.createdAtEpoch)} · {s.project} · {s.model}</span>
+            </div>
+            {open && (
+              <div className="card-body">
+                <Field label="investigated" text={s.investigated} />
+                <Field label="learned" text={s.learned} />
+                <Field label="completed" text={s.completed} />
+                <Field label="next_steps" text={s.nextSteps} />
+                <div className="muted small">{s.sessionFile}</div>
+              </div>
+            )}
+          </div>
+        );
+      })}
       <Pager offset={offset} limit={limit} total={data.total} onChange={setOffset} />
     </div>
   );
@@ -401,7 +445,8 @@ function LogsTab({ api }) {
 const TABS = [
   ["activity", "Activity"],
   ["observations", "Observations"],
-  ["sessions", "Sessions"],
+  ["sessions", "Summaries"],
+  ["agent-sessions", "Sessions"],
   ["search", "Search"],
   ["timeline", "Timeline"],
   ["projects", "Projects"],
@@ -437,7 +482,8 @@ export default function App() {
       <main>
         {tab === "activity" && <ActivityTab events={events} initial={initial} connected={connected} project={project} />}
         {tab === "observations" && <ObservationsTab api={api} project={project} />}
-        {tab === "sessions" && <SessionsTab api={api} />}
+        {tab === "sessions" && <SummariesTab api={api} project={project} />}
+        {tab === "agent-sessions" && <SessionsTab api={api} />}
         {tab === "search" && <SearchTab api={api} project={project} />}
         {tab === "timeline" && <TimelineTab api={api} project={project} />}
         {tab === "projects" && <ProjectsTab api={api} />}
