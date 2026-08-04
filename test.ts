@@ -1,0 +1,250 @@
+// test.ts — node:test regression tests for the web UI additions.
+// Run: node --test test.ts   (zero dependencies; Node >= 23.6 for node:sqlite)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import http from "node:http";
+import { MemStore } from "./store.ts";
+import { startMemWebServer } from "./server.ts";
+
+function makeStore() {
+  const dir = mkdtempSync(join(tmpdir(), "pimem-test-"));
+  return { dir, store: new MemStore(join(dir, "mem.db")) };
+}
+
+async function withServer(seed, fn) {
+  const { dir, store } = makeStore();
+  const uiDir = join(dir, "ui");
+  mkdirSync(uiDir, { recursive: true });
+  writeFileSync(join(uiDir, "index.html"), '<html><body><div id="root"></div><script src="/bundle.js"></script></body></html>');
+  writeFileSync(join(uiDir, "bundle.js"), "console.log('bundle');");
+  if (seed) seed(store);
+  const handle = await startMemWebServer({ store, uiDir, port: 0 });
+  try {
+    const u = new URL(handle.url);
+    const api = {
+      base: `${u.protocol}//${u.host}`,
+      token: u.searchParams.get("session"),
+    };
+    await fn({ store, handle, api });
+  } finally {
+    handle.close();
+    store.close();
+  }
+}
+
+// ---------- store ----------
+
+test("addObservation/addSession return the inserted camelCase rows", () => {
+  const { store } = makeStore();
+  const obs = store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "{}", output: "out", isError: true });
+  assert.equal(obs.project, "p");
+  assert.equal(obs.toolName, "Bash");
+  assert.equal(obs.isError, 1);
+  assert.ok(obs.id > 0 && Number.isFinite(obs.createdAtEpoch));
+  const sess = store.addSession({ project: "p", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.equal(sess.request, "q");
+  assert.equal(sess.nextSteps, "");
+  assert.equal(typeof sess.model, "string");
+  store.close();
+});
+
+test("listObservations/listSessions page, filter by project, and count totals", () => {
+  const { store } = makeStore();
+  for (let i = 0; i < 5; i++) {
+    store.addObservation({ project: "a", sessionFile: "s", toolName: "Bash", args: "", output: `obs${i}`, isError: false });
+    store.addObservation({ project: "b", sessionFile: "s", toolName: "Read", args: "", output: `obsb${i}`, isError: false });
+  }
+  const all = store.listObservations({ limit: 3 });
+  assert.equal(all.total, 10);
+  assert.equal(all.items.length, 3);
+  const pa = store.listObservations({ project: "a", limit: 100 });
+  assert.equal(pa.total, 5);
+  assert.ok(pa.items.every((o) => o.project === "a"));
+  const sess = store.listSessions({ limit: 1 });
+  assert.equal(sess.total, 0); // no sessions seeded
+  store.close();
+});
+
+test("getProjects / getProjectStats aggregate both tables", () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "a", sessionFile: "s", toolName: "Bash", args: "", output: "", isError: false });
+  store.addSession({ project: "b", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.deepEqual(store.getProjects(), ["a", "b"]);
+  const stats = store.getProjectStats();
+  assert.deepEqual(stats, [
+    { project: "a", observations: 1, sessions: 0 },
+    { project: "b", observations: 0, sessions: 1 },
+  ]);
+  store.close();
+});
+
+test("getTimeline merges and sorts by epoch desc", () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "a", sessionFile: "s", toolName: "Bash", args: "", output: "obs", isError: false });
+  store.addSession({ project: "a", sessionFile: "s", request: "sess", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  const items = store.getTimeline({});
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, "session"); // newest epoch first (session stamped after obs)
+  const kinds = new Set(items.map((t) => t.kind));
+  assert.deepEqual(kinds, new Set(["observation", "session"]));
+  store.close();
+});
+
+// ---------- server ----------
+
+test("server token-gates all routes", async () => {
+  await withServer(null, async ({ handle, api }) => {
+    const noToken = await fetch(`${api.base}/api/stats`);
+    assert.equal(noToken.status, 403);
+    const ok = await fetch(`${api.base}/api/stats?session=${api.token}`);
+    assert.equal(ok.status, 200);
+    const body = await ok.json();
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.data.observations, "number");
+  });
+});
+
+test("server serves index.html with token baked into the script src", async () => {
+  await withServer(null, async ({ handle, api }) => {
+    const res = await fetch(`${api.base}/?session=${api.token}`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.ok(html.includes(`/bundle.js?session=${api.token}`), "script src should carry the session token");
+  });
+});
+
+test("server settings GET/POST round-trip with validation", async () => {
+  await withServer(null, async ({ handle, api }) => {
+    const q = `session=${api.token}`;
+    const post = await fetch(`${api.base}/api/settings?${q}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ webEnabled: true, enabled: false }),
+    });
+    assert.equal(post.status, 200);
+    const saved = (await post.json()).data;
+    assert.equal(saved.webEnabled, true);
+    assert.equal(saved.enabled, false);
+    const bad = await fetch(`${api.base}/api/settings?${q}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ webPort: 999 }),
+    });
+    assert.equal(bad.status, 400);
+  });
+});
+
+test("server /api/search returns hits and empty on blank query", async () => {
+  await withServer((store) => {
+    store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "auth token rotated", isError: false });
+  }, async ({ handle, api }) => {
+    const q = `session=${api.token}`;
+    const hit = await fetch(`${api.base}/api/search?${q}&q=auth`);
+    const data = (await hit.json()).data;
+    assert.ok(Array.isArray(data.hits) && data.hits.length >= 1);
+    const empty = await fetch(`${api.base}/api/search?${q}&q=`);
+    assert.deepEqual((await empty.json()).data.hits, []);
+  });
+});
+
+test("server SSE delivers broadcast frames", async () => {
+  await withServer(null, async ({ store, handle, api }) => {
+    // Use node:http (not fetch) so req.destroy() deterministically releases the
+    // SSE socket on teardown — a pooled fetch connection would keep the test
+    // runner alive until the next keepalive tick.
+    const frames = await new Promise((resolve, reject) => {
+      let acc = "";
+      const req = http.get(`${api.base}/events?session=${api.token}`, (res) => {
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          acc += chunk;
+          if (acc.includes("event: connected") && acc.includes("event: initial_load")) {
+            const obs = store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "live", isError: false });
+            handle.broadcast("observation", obs);
+          }
+          if (acc.includes("event: observation")) {
+            req.destroy();
+            resolve(acc);
+          }
+        });
+      });
+      req.on("error", reject);
+      setTimeout(() => reject(new Error("SSE timeout")), 6000);
+    });
+    assert.ok(frames.includes("event: connected"));
+    assert.ok(frames.includes("event: initial_load"));
+    assert.ok(frames.includes("event: observation"));
+  });
+});
+
+// ---------- agent sessions ----------
+
+import { listAgentSessions } from "./sessions.ts";
+
+function makeSessionDir(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "pimem-sess-"));
+  for (const [rel, content] of Object.entries(files)) {
+    const p = join(dir, rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, content, "utf8");
+  }
+  return dir;
+}
+
+function hdr(cwd: string, ts: string): string {
+  return JSON.stringify({ type: "session", version: 3, id: "uuid", timestamp: ts, cwd });
+}
+
+test("listAgentSessions groups by project, sorts desc, builds commands", () => {
+  const dir = makeSessionDir({
+    "--work-a--/2026-08-01T00-00-00-000Z_u1.jsonl":
+      hdr("/work/a", "2026-08-01T00:00:00.000Z") + "\n" +
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-08-01T00:00:01.000Z", message: { role: "user", content: "hello world" } }),
+    "--work-a--/2026-08-02T00-00-00-000Z_u2.jsonl": hdr("/work/a", "2026-08-02T00:00:00.000Z") + "\n",
+    "--work-b--/2026-07-01T00-00-00-000Z_u3.jsonl": hdr("/work/b", "2026-07-01T00:00:00.000Z") + "\n",
+  });
+  const { projects } = listAgentSessions({ sessionDir: dir });
+  assert.equal(projects.length, 2);
+  assert.equal(projects[0].path, "/work/a"); // 字典序 a < b
+  const a = projects[0];
+  assert.equal(a.name, "a");
+  assert.equal(a.sessions.length, 2);
+  assert.ok(a.sessions[0].epoch > a.sessions[1].epoch, "newest first");
+  assert.equal(a.sessions[0].epoch, Date.parse("2026-08-02T00:00:00.000Z"));
+  assert.equal(a.sessions[1].summary, "hello world");
+  assert.equal(a.sessions[1].messageCount, 1);
+  assert.equal(a.sessions[0].deleteCmd, `rm '${a.sessions[0].file}'`);
+  assert.equal(a.sessions[0].resumeCmd, `pi --session '${a.sessions[0].file}'`);
+});
+
+test("listAgentSessions skips bad files and subagent, empty dir returns []", () => {
+  const dir = makeSessionDir({
+    "subagent/x.jsonl": hdr("/x", "2026-01-01T00:00:00.000Z") + "\n",
+    "--work-a--/bad.jsonl": "not json\n",
+    "--work-a--/ok.jsonl": hdr("/work/a", "2026-01-02T00:00:00.000Z") + "\n",
+    "--work-a--/notes.txt": "ignore me",
+  });
+  const { projects } = listAgentSessions({ sessionDir: dir });
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].sessions.length, 1);
+  assert.equal(projects[0].sessions[0].id, "uuid");
+  const empty = listAgentSessions({ sessionDir: join(dir, "nonexistent") });
+  assert.deepEqual(empty.projects, []);
+});
+
+test("listAgentSessions marks current session and fallback-decodes dir name", () => {
+  const dir = makeSessionDir({
+    "--work-a--/2026-01-01T00-00-00-000Z_u1.jsonl": hdr("/work/a", "2026-01-01T00:00:00.000Z") + "\n",
+    // header 无 cwd：必须 fallback 解码目录名。注意：pi 编码目录名时去掉路径首 `/`（migrations.js），
+    // 故 "--work-b--" 解码为 "work/b"，前导斜杠不可还原（有损 fallback）。
+    "--work-b--/2026-01-02T00-00-00-000Z_u2.jsonl": '{"type":"session","version":3,"id":"uuid2","timestamp":"2026-01-02T00:00:00.000Z"}\n',
+  });
+  const file = join(dir, "--work-a--", "2026-01-01T00-00-00-000Z_u1.jsonl");
+  const { projects } = listAgentSessions({ sessionDir: dir, currentSessionFile: file });
+  assert.equal(projects[0].sessions[0].isCurrent, true);
+  const b = projects.find((p) => p.path === "work/b");
+  assert.ok(b, "fallback dir-name decode");
+});

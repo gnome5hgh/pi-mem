@@ -1,0 +1,149 @@
+// src/sessions.ts
+// pi agent 会话文件只读访问：列表摘要 + 预览解析。零依赖（node:fs/path/child_process）。
+import { readdirSync, readFileSync, openSync, readSync, closeSync, statSync, existsSync } from "node:fs";
+import { join, basename } from "node:path";
+import { spawnSync } from "node:child_process";
+import { getAgentSessionsDir } from "./config.ts";
+
+export interface AgentSessionMeta {
+  file: string;
+  id: string;
+  epoch: number;
+  summary: string;
+  messageCount: number;
+  sizeBytes: number;
+  resumeCmd: string;
+  deleteCmd: string;
+  isCurrent: boolean;
+}
+
+export interface AgentProjectGroup {
+  path: string;
+  name: string;
+  sessions: AgentSessionMeta[];
+}
+
+const LIST_CHUNK_BYTES = 64 * 1024; // 列表只读每文件前 64KB
+const SUMMARY_MAX = 120;
+
+export function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c): c is { type: string; text: string } => c && typeof c === "object" && (c as { type?: string }).type === "text" && typeof (c as { text?: unknown }).text === "string")
+      .map((c) => c.text)
+      .join("\n");
+  }
+  return "";
+}
+
+function shellQuote(p: string): string {
+  return `'${p.replace(/'/g, `'\\''`)}'`;
+}
+
+function hasTrashCli(): boolean {
+  try {
+    return spawnSync("sh", ["-c", "command -v trash"], { stdio: "ignore" }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function safeParse(line: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(line);
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+// 读文件前 64KB（足够覆盖 header + 早期消息；数出的行数是近似值）。
+function readHead(file: string): string | null {
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(LIST_CHUNK_BYTES);
+      const n = readSync(fd, buf, 0, LIST_CHUNK_BYTES, 0);
+      return buf.toString("utf8", 0, n);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function extractSummary(lines: string[]): string {
+  for (const line of lines.slice(1)) {
+    const entry = safeParse(line);
+    if (!entry || entry.type !== "message") continue;
+    const msg = entry.message as Record<string, unknown> | undefined;
+    if (!msg || msg.role !== "user") continue;
+    const text = contentText(msg.content).trim();
+    if (text) return text.slice(0, SUMMARY_MAX);
+  }
+  return "";
+}
+
+// 目录名 "--Users-x--" 解码回路径（`-`→`/`；路径中原本的 `-` 无法还原，仅作 fallback）。
+function decodeDirName(name: string): string {
+  const inner = name.replace(/^--/, "").replace(/--$/, "");
+  return inner.replace(/-/g, "/");
+}
+
+function scanSessionFile(file: string, currentSessionFile?: string): { meta: AgentSessionMeta; headerCwd: string } | null {
+  const head = readHead(file);
+  if (head === null) return null;
+  const lines = head.split("\n");
+  const header = safeParse(lines[0] ?? "");
+  if (!header || header.type !== "session") return null; // 坏文件：首行不是 session header
+  const ts = typeof header.timestamp === "string" ? header.timestamp : "";
+  const parsed = ts ? Date.parse(ts) : NaN;
+  let epoch = Number.isFinite(parsed) ? parsed : 0;
+  if (!Number.isFinite(parsed)) {
+    try { epoch = statSync(file).mtimeMs; } catch { epoch = 0; }
+  }
+  let sizeBytes = 0;
+  try { sizeBytes = statSync(file).size; } catch { /* ignore */ }
+  return {
+    meta: {
+      file,
+      id: typeof header.id === "string" ? header.id : "",
+      epoch,
+      summary: extractSummary(lines),
+      messageCount: lines.length - 1, // 近似：64KB 内行数（含可能的半行）
+      sizeBytes,
+      resumeCmd: `pi --session ${shellQuote(file)}`,
+      deleteCmd: (hasTrashCli() ? "trash" : "rm") + " " + shellQuote(file),
+      isCurrent: file === currentSessionFile,
+    },
+    headerCwd: typeof header.cwd === "string" ? header.cwd : "",
+  };
+}
+
+export function listAgentSessions(opts: { sessionDir?: string; currentSessionFile?: string } = {}): { projects: AgentProjectGroup[] } {
+  const root = opts.sessionDir ?? getAgentSessionsDir();
+  if (!existsSync(root)) return { projects: [] };
+  const projects: AgentProjectGroup[] = [];
+  for (const dirEntry of readdirSync(root, { withFileTypes: true })) {
+    if (!dirEntry.isDirectory() || dirEntry.name === "subagent") continue;
+    const dir = join(root, dirEntry.name);
+    let headerCwd = "";
+    const sessions: AgentSessionMeta[] = [];
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".jsonl")) continue;
+      const file = join(dir, f);
+      const scanned = scanSessionFile(file, opts.currentSessionFile);
+      if (!scanned) continue;
+      if (!headerCwd && scanned.headerCwd) headerCwd = scanned.headerCwd;
+      sessions.push(scanned.meta);
+    }
+    if (sessions.length === 0) continue;
+    sessions.sort((a, b) => b.epoch - a.epoch);
+    const path = headerCwd || decodeDirName(dirEntry.name);
+    projects.push({ path, name: basename(path) || path, sessions });
+  }
+  projects.sort((a, b) => a.path.localeCompare(b.path));
+  return { projects };
+}
