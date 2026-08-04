@@ -209,7 +209,7 @@ export default function (pi: ExtensionAPI) {
           const s = store.stats();
           const project = store.getProjectName(ctx.cwd);
           ctx.ui.notify(
-            `pi-mem: ${project} | observations: ${s.observations} | sessions: ${s.sessions} | db: ${(s.dbBytes / 1024).toFixed(1)}KB`,
+            `pi-mem: ${project} | sessions: ${s.sessions} | db: ${(s.dbBytes / 1024).toFixed(1)}KB`,
             "info",
           );
           return;
