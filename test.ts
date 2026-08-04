@@ -282,3 +282,47 @@ test("buildPreview parses roles, skips corrupt lines", () => {
 test("buildPreview throws on missing file", () => {
   assert.throws(() => buildPreview(join(tmpdir(), "definitely-missing.jsonl")), /not found/);
 });
+
+test("server /api/agent-sessions routes: token-gated, list, preview, errors", async () => {
+  const { dir, store } = makeStore();
+  const uiDir = join(dir, "ui");
+  mkdirSync(uiDir, { recursive: true });
+  writeFileSync(join(uiDir, "index.html"), '<html><script src="/bundle.js"></script></html>');
+  writeFileSync(join(uiDir, "bundle.js"), "x");
+  const sessDir = makeSessionDir({
+    "--work-a--/2026-01-01T00-00-00-000Z_u1.jsonl": hdr("/work/a", "2026-01-01T00:00:00.000Z") + "\n",
+  });
+  const prev = process.env.PI_AGENT_SESSIONS_DIR;
+  process.env.PI_AGENT_SESSIONS_DIR = sessDir;
+  const handle = await startMemWebServer({ store, uiDir, port: 0 });
+  try {
+    const u = new URL(handle.url);
+    const base = `${u.protocol}//${u.host}`;
+    const token = u.searchParams.get("session");
+    const noToken = await fetch(`${base}/api/agent-sessions`);
+    assert.equal(noToken.status, 403);
+    const list = await fetch(`${base}/api/agent-sessions?session=${token}`);
+    assert.equal(list.status, 200);
+    const body = await list.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.data.projects.length, 1);
+    assert.equal(body.data.projects[0].sessions[0].isCurrent, false);
+    const sessionFile = body.data.projects[0].sessions[0].file;
+    handle.setCurrentSessionFile(sessionFile);
+    const list2 = await (await fetch(`${base}/api/agent-sessions?session=${token}`)).json();
+    assert.equal(list2.data.projects[0].sessions[0].isCurrent, true);
+    const prev2 = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(sessionFile)}`);
+    assert.equal(prev2.status, 200);
+    const pbody = await prev2.json();
+    assert.equal(pbody.data.entries.length, 0); // 只有 header，无 message
+    const missing = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(join(sessDir, "nope.jsonl"))}`);
+    assert.equal(missing.status, 404);
+    const noFile = await fetch(`${base}/api/agent-sessions/preview?session=${token}`);
+    assert.equal(noFile.status, 400);
+  } finally {
+    handle.close();
+    store.close();
+    if (prev === undefined) delete process.env.PI_AGENT_SESSIONS_DIR;
+    else process.env.PI_AGENT_SESSIONS_DIR = prev;
+  }
+});
