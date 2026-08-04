@@ -267,7 +267,7 @@ function SessionsTab({ api }) {
   useEffect(() => {
     let alive = true;
     api.get("/api/agent-sessions")
-      .then((d) => { if (alive) setProjects(d); })
+      .then((d) => { if (alive) setProjects(d.projects); })
       .catch((e) => { if (alive) setError(String(e)); });
     return () => { alive = false; };
   }, [api]);
