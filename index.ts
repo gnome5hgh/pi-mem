@@ -7,6 +7,7 @@ import { loadConfig, saveConfig, log, getWebPort } from "./config.ts";
 import { runSummarization } from "./summarize.ts";
 import { buildInjection } from "./inject.ts";
 import { buildFtsMatch, formatHits } from "./search.ts";
+import { listAgentSessions } from "./sessions.ts";
 import { callSummaryLLM } from "./llm.ts";
 import { startMemWebServer, resolveUiDir, type MemWebHandle } from "./server.ts";
 
@@ -179,6 +180,7 @@ export default function (pi: ExtensionAPI) {
     // runtime dependency on that package).
     getArgumentCompletions: (prefix: string): Array<{ value: string; label?: string }> | null => {
       const items = [
+        { value: "sessions", label: "sessions — pick a past session to resume" },
         { value: "search", label: "search <keywords> — FTS search memory" },
         { value: "status", label: "status — show store stats" },
         { value: "clear", label: "clear [all] — clear project memory" },
@@ -202,6 +204,36 @@ export default function (pi: ExtensionAPI) {
           const project = store.getProjectName(ctx.cwd);
           const hits = store.searchFts(match, { project, limit: 10 });
           ctx.ui.notify(formatHits(hits).slice(0, 1500), "info");
+          return;
+        }
+        case "sessions": {
+          // 在 TUI 内选择历史会话并直接切换恢复（无需浏览器/复制命令）。
+          // 复用 sessions.ts 的扫描（项目分组 + 摘要 + 时间，排除 subagent）。
+          if (!store) { ctx.ui.notify("pi-mem store not available", "error"); return; }
+          const currentFile = ctx.sessionManager.getSessionFile();
+          const { projects } = listAgentSessions({ currentSessionFile: currentFile });
+          const labels: string[] = [];
+          const files: string[] = [];
+          for (const p of projects) {
+            for (const s of p.sessions) {
+              const date = new Date(s.epoch).toISOString().slice(0, 16).replace("T", " ");
+              labels.push(`${date} | ${p.name} | ${(s.summary || "(no summary)").slice(0, 60)}${s.isCurrent ? " (current)" : ""}`);
+              files.push(s.file);
+            }
+          }
+          if (labels.length === 0) { ctx.ui.notify("No sessions to resume.", "info"); return; }
+          const choice = await ctx.ui.select("Resume session:", labels);
+          if (!choice) return;
+          const file = files[labels.indexOf(choice)];
+          if (!file || file === currentFile) {
+            ctx.ui.notify("This is already the current session.", "info");
+            return;
+          }
+          await ctx.switchSession(file, {
+            withSession: async (newCtx) => {
+              newCtx.ui.notify("Session resumed.", "info");
+            },
+          });
           return;
         }
         case "status": {
@@ -267,7 +299,7 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         default:
-          ctx.ui.notify("Usage: /mem search <kw> | status | clear [all] | disable | enable | web [off]", "info");
+          ctx.ui.notify("Usage: /mem search <kw> | sessions | status | clear [all] | disable | enable | web [off]", "info");
       }
     },
   });
