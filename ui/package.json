@@ -1,0 +1,15 @@
+{
+  "name": "pi-mem-ui",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "esbuild app.jsx --bundle --minify --jsx=automatic --outfile=bundle.js"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}
