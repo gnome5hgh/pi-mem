@@ -434,8 +434,8 @@ function LogsTab({ api }) {
 
 const TABS = [
   ["activity", "Activity"],
-  ["sessions", "Summaries"],
-  ["agent-sessions", "Sessions"],
+  ["summaries", "Summaries"],
+  ["sessions", "Sessions"],
   ["search", "Search"],
   ["timeline", "Timeline"],
   ["projects", "Projects"],
@@ -470,8 +470,8 @@ export default function App() {
       </nav>
       <main>
         {tab === "activity" && <ActivityTab events={events} initial={initial} connected={connected} project={project} />}
-        {tab === "sessions" && <SummariesTab api={api} project={project} />}
-        {tab === "agent-sessions" && <SessionsTab api={api} project={project} />}
+        {tab === "summaries" && <SummariesTab api={api} project={project} />}
+        {tab === "sessions" && <SessionsTab api={api} project={project} />}
         {tab === "search" && <SearchTab api={api} project={project} />}
         {tab === "timeline" && <TimelineTab api={api} project={project} />}
         {tab === "projects" && <ProjectsTab api={api} />}
