@@ -265,9 +265,11 @@ function SessionsTab({ api }) {
   const [copied, setCopied] = useState(null);
 
   useEffect(() => {
+    let alive = true;
     api.get("/api/agent-sessions")
-      .then(setProjects)
-      .catch((e) => setError(String(e)));
+      .then((d) => { if (alive) setProjects(d); })
+      .catch((e) => { if (alive) setError(String(e)); });
+    return () => { alive = false; };
   }, [api]);
 
   useEffect(() => {
