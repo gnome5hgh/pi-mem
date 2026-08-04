@@ -1,6 +1,6 @@
 // src/sessions.ts
 // pi agent 会话文件只读访问：列表摘要 + 预览解析。零依赖（node:fs/path/child_process）。
-import { readdirSync, openSync, readSync, closeSync, statSync, existsSync } from "node:fs";
+import { readdirSync, openSync, readSync, closeSync, statSync, existsSync, readFileSync } from "node:fs";
 import { join, basename } from "node:path";
 import { spawnSync } from "node:child_process";
 import { getAgentSessionsDir } from "./config.ts";
@@ -147,4 +147,75 @@ export function listAgentSessions(opts: { sessionDir?: string; currentSessionFil
   }
   projects.sort((a, b) => a.path.localeCompare(b.path));
   return { projects };
+}
+
+export interface PreviewEntry {
+  role: "user" | "assistant" | "tool" | "tool-result";
+  epoch: number;
+  text?: string;
+  model?: string;
+  toolName?: string;
+  args?: string;
+  output?: string;
+}
+
+function entryEpoch(entry: Record<string, unknown>): number {
+  const ts = typeof entry.timestamp === "string" ? entry.timestamp : "";
+  const parsed = ts ? Date.parse(ts) : NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// 逐行解析：跳过非 message 条目（header/compaction/custom…）与损坏行。
+// 线性顺序即可——预览是浏览用途，不重建树结构。
+export function buildPreview(file: string): { file: string; entries: PreviewEntry[] } {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    throw new Error("session file not found");
+  }
+  const entries: PreviewEntry[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = safeParse(line);
+    if (!entry || entry.type !== "message") continue;
+    const msg = entry.message as Record<string, unknown> | undefined;
+    if (!msg || typeof msg.role !== "string") continue;
+    const epoch = entryEpoch(entry);
+    switch (msg.role) {
+      case "user": {
+        const t = contentText(msg.content).trim();
+        if (t) entries.push({ role: "user", epoch, text: t });
+        break;
+      }
+      case "assistant": {
+        const textParts: string[] = [];
+        const tools: Array<{ name: string; args: string }> = [];
+        for (const block of Array.isArray(msg.content) ? (msg.content as Array<Record<string, unknown>>) : []) {
+          if (block.type === "text" && typeof block.text === "string") textParts.push(block.text);
+          else if (block.type === "toolCall" && typeof block.name === "string") {
+            tools.push({ name: block.name, args: JSON.stringify(block.arguments ?? {}).slice(0, 200) });
+          }
+          // thinking 块跳过
+        }
+        if (textParts.length > 0) {
+          entries.push({ role: "assistant", epoch, text: textParts.join("\n"), model: typeof msg.model === "string" ? msg.model : undefined });
+        }
+        for (const t of tools) entries.push({ role: "tool", epoch, toolName: t.name, args: t.args });
+        break;
+      }
+      case "toolResult": {
+        const t = contentText(msg.content).trim().slice(0, 300);
+        if (t) entries.push({ role: "tool-result", epoch, toolName: typeof msg.toolName === "string" ? msg.toolName : "tool", output: t });
+        break;
+      }
+      case "bashExecution": {
+        entries.push({ role: "tool", epoch, toolName: "bash", args: String(msg.command ?? "").slice(0, 200) });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return { file, entries };
 }

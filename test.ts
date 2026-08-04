@@ -182,7 +182,7 @@ test("server SSE delivers broadcast frames", async () => {
 
 // ---------- agent sessions ----------
 
-import { listAgentSessions } from "./sessions.ts";
+import { listAgentSessions, buildPreview } from "./sessions.ts";
 
 function makeSessionDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "pimem-sess-"));
@@ -247,4 +247,38 @@ test("listAgentSessions marks current session and fallback-decodes dir name", ()
   assert.equal(projects[0].sessions[0].isCurrent, true);
   const b = projects.find((p) => p.path === "work/b");
   assert.ok(b, "fallback dir-name decode");
+});
+
+test("buildPreview parses roles, skips corrupt lines", () => {
+  const dir = makeSessionDir({
+    "s.jsonl":
+      hdr("/p", "2026-01-01T00:00:00.000Z") + "\n" +
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "hi" } }) + "\n" +
+      JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "hello!" }, { type: "thinking", thinking: "skip me" }, { type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } }], model: "gpt-4o" } }) + "\n" +
+      JSON.stringify({ type: "message", id: "m3", parentId: "m2", timestamp: "2026-01-01T00:00:03.000Z", message: { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: "out" }], isError: false } }) + "\n" +
+      JSON.stringify({ type: "message", id: "m4", parentId: "m3", timestamp: "2026-01-01T00:00:04.000Z", message: { role: "bashExecution", command: "ls -la", output: "x", exitCode: 0 } }) + "\n" +
+      "corrupt line\n" +
+      JSON.stringify({ type: "compaction", id: "c2", parentId: "m4", timestamp: "2026-01-01T00:00:05.000Z", summary: "s" }) + "\n",
+  });
+  const { entries } = buildPreview(join(dir, "s.jsonl"));
+  assert.equal(entries.length, 5);
+  assert.equal(entries[0].role, "user");
+  assert.equal(entries[0].text, "hi");
+  assert.equal(entries[1].role, "assistant");
+  assert.equal(entries[1].text, "hello!");
+  assert.equal(entries[1].model, "gpt-4o");
+  assert.equal(entries[2].role, "tool");
+  assert.equal(entries[2].toolName, "bash");
+  assert.equal(entries[2].args, '{"command":"ls"}');
+  assert.equal(entries[3].role, "tool-result");
+  assert.equal(entries[3].toolName, "bash");
+  assert.equal(entries[3].output, "out");
+  assert.equal(entries[4].role, "tool");
+  assert.equal(entries[4].toolName, "bash");
+  assert.equal(entries[4].args, "ls -la");
+  // compaction 与损坏行不产生条目
+});
+
+test("buildPreview throws on missing file", () => {
+  assert.throws(() => buildPreview(join(tmpdir(), "definitely-missing.jsonl")), /not found/);
 });
