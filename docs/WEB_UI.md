@@ -52,7 +52,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 ### 2.2 页签
 
-`Activity` · `Observations` · `Summaries` · `Search` · `Timeline` · `Sessions` · `Projects` · `Settings` · `Logs`
+`Activity` · `Observations` · `Summaries` · `Sessions` · `Search` · `Timeline` · `Projects` · `Settings` · `Logs`
 
 ---
 
@@ -100,7 +100,18 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 **典型用法**：隔天回来，浏览 Summaries 快速回顾这个项目之前做到哪了。
 
-### 3.4 Search（全文搜索）
+### 3.4 Sessions（pi 会话管理）
+
+管理 pi agent 的历史会话记录（读取 `~/.pi/agent/sessions/` 下的会话文件，**不涉及** pi-mem 记忆库）。
+
+- 左栏：按项目（工作目录）分组的会话列表，组内按时间倒序；每条显示时间、首条用户消息摘要、消息数、文件大小；当前正在使用的会话带 `current` 徽标。
+- 右栏：点击会话后分栏预览内容 —— 用户消息、AI 回复（附模型名）、工具调用与结果（折叠为单行）。
+- 操作（只复制命令，不直接执行）：
+  - **Copy resume cmd**：复制 `pi --session '<文件路径>'` 到剪贴板，在终端执行即可恢复该会话。
+  - **Copy delete cmd**：复制删除命令（检测到 `trash` CLI 时用 `trash`，否则 `rm`）到剪贴板。
+- 排除 `subagent/` 子目录；损坏的会话文件自动跳过。
+
+### 3.5 Search（全文搜索）
 
 基于 SQLite FTS5 的全文搜索，同时覆盖观察与总结。
 
@@ -112,24 +123,13 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 - 用 2-4 个**具体名词**效果最好："auth token" 远强于 "那个东西怎么修的"。
 - 空关键词返回空结果。
 
-### 3.5 Timeline（时间线）
+### 3.6 Timeline（时间线）
 
 合并的**时间倒序**信息流：会话总结 + 近期观察（每页 30 条）。
 
 - 每行：类型徽标（session=蓝，observation=绿/红）、时间、内容、项目。
 - 顶部横幅再次说明：观察会被总结清理，时间线上持久的记录是会话总结。
 - 翻页：`‹ Prev` / `Next ›`（只显示页码，无总数）。
-
-### 3.6 Sessions（pi 会话管理）
-
-管理 pi agent 的历史会话记录（读取 `~/.pi/agent/sessions/` 下的会话文件，**不涉及** pi-mem 记忆库）。
-
-- 左栏：按项目（工作目录）分组的会话列表，组内按时间倒序；每条显示时间、首条用户消息摘要、消息数、文件大小；当前正在使用的会话带 `current` 徽标。
-- 右栏：点击会话后分栏预览内容 —— 用户消息、AI 回复（附模型名）、工具调用与结果（折叠为单行）。
-- 操作（只复制命令，不直接执行）：
-  - **Copy resume cmd**：复制 `pi --session '<文件路径>'` 到剪贴板，在终端执行即可恢复该会话。
-  - **Copy delete cmd**：复制删除命令（检测到 `trash` CLI 时用 `trash`，否则 `rm`）到剪贴板。
-- 排除 `subagent/` 子目录；损坏的会话文件自动跳过。
 
 ### 3.7 Projects（项目）
 
