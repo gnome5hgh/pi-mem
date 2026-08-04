@@ -300,7 +300,7 @@ test("buildPreview throws on missing file", () => {
   assert.throws(() => buildPreview(join(tmpdir(), "definitely-missing.jsonl")), /not found/);
 });
 
-test("server /api/agent-sessions routes: token-gated, list, preview, errors", async () => {
+test("server /api/sessions routes: token-gated, list, preview, errors", async () => {
   const { dir, store } = makeStore();
   const uiDir = join(dir, "ui");
   mkdirSync(uiDir, { recursive: true });
@@ -316,9 +316,9 @@ test("server /api/agent-sessions routes: token-gated, list, preview, errors", as
     const u = new URL(handle.url);
     const base = `${u.protocol}//${u.host}`;
     const token = u.searchParams.get("session");
-    const noToken = await fetch(`${base}/api/agent-sessions`);
+    const noToken = await fetch(`${base}/api/sessions`);
     assert.equal(noToken.status, 403);
-    const list = await fetch(`${base}/api/agent-sessions?session=${token}`);
+    const list = await fetch(`${base}/api/sessions?session=${token}`);
     assert.equal(list.status, 200);
     const body = await list.json();
     assert.equal(body.ok, true);
@@ -326,20 +326,20 @@ test("server /api/agent-sessions routes: token-gated, list, preview, errors", as
     assert.equal(body.data.projects[0].sessions[0].isCurrent, false);
     const sessionFile = body.data.projects[0].sessions[0].file;
     handle.setCurrentSessionFile(sessionFile);
-    const list2 = await (await fetch(`${base}/api/agent-sessions?session=${token}`)).json();
+    const list2 = await (await fetch(`${base}/api/sessions?session=${token}`)).json();
     assert.equal(list2.data.projects[0].sessions[0].isCurrent, true);
-    const prev2 = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(sessionFile)}`);
+    const prev2 = await fetch(`${base}/api/sessions/preview?session=${token}&file=${encodeURIComponent(sessionFile)}`);
     assert.equal(prev2.status, 200);
     const pbody = await prev2.json();
     assert.equal(pbody.data.entries.length, 0); // 只有 header，无 message
-    const missing = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(join(sessDir, "nope.jsonl"))}`);
+    const missing = await fetch(`${base}/api/sessions/preview?session=${token}&file=${encodeURIComponent(join(sessDir, "nope.jsonl"))}`);
     assert.equal(missing.status, 404);
-    const noFile = await fetch(`${base}/api/agent-sessions/preview?session=${token}`);
+    const noFile = await fetch(`${base}/api/sessions/preview?session=${token}`);
     assert.equal(noFile.status, 400);
     // 路径穿越防护：sessions 目录之外的真实文件必须 404（存在性检查不会拦，因为文件存在）
     const outside = join(dir, "secret.txt");
     writeFileSync(outside, "secret data");
-    const traversal = await fetch(`${base}/api/agent-sessions/preview?session=${token}&file=${encodeURIComponent(outside)}`);
+    const traversal = await fetch(`${base}/api/sessions/preview?session=${token}&file=${encodeURIComponent(outside)}`);
     assert.equal(traversal.status, 404);
   } finally {
     handle.close();

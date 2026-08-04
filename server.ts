@@ -286,7 +286,7 @@ export function startMemWebServer(opts: StartMemWebServerOptions): Promise<MemWe
         sendJson(res, 200, { ok: true, data: { ...data, offset: p.offset, limit: p.limit } });
         return;
       }
-      if (url.pathname === "/api/sessions" && method === "GET") {
+      if (url.pathname === "/api/summaries" && method === "GET") {
         const p = parsePaging(url);
         const data = store.listSessions(p);
         // 每条总结附带单条删除命令（sqlite3 by id），供 Summaries 页“Copy delete cmd”使用。
@@ -335,12 +335,12 @@ export function startMemWebServer(opts: StartMemWebServerOptions): Promise<MemWe
         sendJson(res, 200, { ok: true, data: { lines: logLines.slice(Math.max(0, logLines.length - n)) } });
         return;
       }
-      if (url.pathname === "/api/agent-sessions" && method === "GET") {
+      if (url.pathname === "/api/sessions" && method === "GET") {
         const data = listAgentSessions({ currentSessionFile });
         sendJson(res, 200, { ok: true, data });
         return;
       }
-      if (url.pathname === "/api/agent-sessions/preview" && method === "GET") {
+      if (url.pathname === "/api/sessions/preview" && method === "GET") {
         const file = url.searchParams.get("file")?.trim() || "";
         if (!file) {
           sendJson(res, 400, { ok: false, error: "file parameter required" });

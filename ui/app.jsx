@@ -113,7 +113,7 @@ function ActivityTab({ events, initial, connected, project }) {
 
 function SummariesTab({ api, project }) {
   const limit = 20;
-  const { data, error, offset, setOffset } = usePaged(api, "/api/sessions", project, limit);
+  const { data, error, offset, setOffset } = usePaged(api, "/api/summaries", project, limit);
   const [expanded, setExpanded] = useState({});
   const [copiedId, setCopiedId] = useState(null);
   async function copyDelete(s) {
@@ -252,7 +252,7 @@ function SessionsTab({ api, project }) {
 
   useEffect(() => {
     let alive = true;
-    api.get("/api/agent-sessions")
+    api.get("/api/sessions")
       .then((d) => { if (alive) setProjects(d.projects); })
       .catch((e) => { if (alive) setError(String(e)); });
     return () => { alive = false; };
@@ -263,7 +263,7 @@ function SessionsTab({ api, project }) {
     let alive = true;
     setPreview(null);
     setPreviewError(null);
-    api.get("/api/agent-sessions/preview", { file: selected })
+    api.get("/api/sessions/preview", { file: selected })
       .then((d) => { if (alive) setPreview(d); })
       .catch((e) => { if (alive) setPreviewError(String(e)); });
     return () => { alive = false; };
