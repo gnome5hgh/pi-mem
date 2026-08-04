@@ -105,7 +105,7 @@ pi -e ./src/index.ts
 
 - 使用：pi 里输入 `/mem web` → 自动打开浏览器 `http://127.0.0.1:<webPort>/?session=<token>`；`/mem web off` 停止。
 - 端口：默认 `37702`（`webPort` 或环境变量 `PI_MEM_WEB_PORT` 覆盖）；端口被占用时自动回退到随机端口。
-- 页面：**Activity**（实时 SSE 流）、**Observations**、**Summaries**、**Sessions**（pi 会话管理：按项目分组、分栏预览、复制恢复/删除命令）、**Search**、**Timeline**、**Projects**、**Settings**、**Logs**。
+- 页面：**Activity**（实时 SSE 流）、**Summaries**、**Sessions**（pi 会话管理：按项目分组、分栏预览、复制恢复/删除命令）、**Search**、**Timeline**、**Projects**、**Settings**、**Logs**。
 - 安全：只监听 `127.0.0.1`，URL 带随机 `?session=` token，所有路由校验。
 - 注意：**原始观察在每次总结后会被自动清理**，所以 Activity 只显示"当前未总结的近期活动"；持久历史在 **Summaries / Timeline** 页。
 - 与 claude-mem 的差异：无 Prompts 页（pi-mem 没有 prompts 表）；进程内、仅 localhost、随 pi 会话结束而停止；端口默认 37702。

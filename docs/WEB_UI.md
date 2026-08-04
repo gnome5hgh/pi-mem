@@ -47,12 +47,12 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 - **标题** `pi-mem`
 - **连接指示灯**：绿点 = SSE 实时连接正常；灰点 = 断开（EventSource 会自动重连）
-- **项目下拉框**：`all projects` 或某个具体项目。作用于 Observations / Summaries / Search / Timeline / Activity（实时流按项目过滤）
+- **项目下拉框**：`all projects` 或某个具体项目。作用于 Summaries / Search / Timeline / Activity（实时流按项目过滤）
 - **端口**：当前服务端口
 
 ### 2.2 页签
 
-`Activity` · `Observations` · `Summaries` · `Sessions` · `Search` · `Timeline` · `Projects` · `Settings` · `Logs`
+`Activity` · `Summaries` · `Sessions` · `Search` · `Timeline` · `Projects` · `Settings` · `Logs`
 
 ---
 
@@ -69,24 +69,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 
 **典型用法**：开着此页跑几个工具操作，观察实时滚动——用于"看着 pi 正在做什么"。
 
-### 3.2 Observations（观察记录）
-
-分页表格展示**当前数据库中尚未被总结清理的**原始工具调用（每页 50 条）。
-
-| 列 | 内容 |
-|----|------|
-| Time | 本地时间 |
-| Tool | 工具名徽标（绿=成功，红=报错） |
-| Args | 工具参数（JSON 摘要，截断至 2048 字节） |
-| Output | 输出摘要（截断至 2048 字节） |
-| Project | 所属项目 |
-
-- 底部翻页：`‹ Prev` / `Next ›`，并显示 `当前页 / 总页数 · 总行数`。
-- 顶部项目下拉可只看某个项目。
-
-> 注意：这条数据**短命**——每轮对话总结完成后会被清空（转入 Summaries）。要看完整历史请用 Summaries / Timeline / Search。
-
-### 3.3 Summaries（会话总结）
+### 3.2 Summaries（会话总结）
 
 分页卡片展示**持久的历史总结**（每页 20 条），这是记忆的"正文"。
 
@@ -207,7 +190,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
 | 现象 | 原因与处理 |
 |------|-----------|
 | 页面 403 "Invalid session" | token 失效（服务重启过）。回到 pi 重新 `/mem web` |
-| Activity / Observations 是空的 | 观察已被总结清理，属正常。看 Summaries / Timeline / Search |
+| Activity 是空的 | 观察已被总结清理，属正常。看 Summaries / Timeline / Search |
 | 页面提示 bundle.js 404 | `ui/` 未构建或未拷贝。`cd ui && npm install && npm run build`，重启 pi |
 | 端口被占 | 自动回退随机端口；或设 `webPort` / `PI_MEM_WEB_PORT` |
 | 换了个端口/URL | 服务重新启动过；以 `/mem web` 通知的 URL 为准 |

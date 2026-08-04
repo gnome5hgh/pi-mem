@@ -111,35 +111,6 @@ function ActivityTab({ events, initial, connected, project }) {
   );
 }
 
-function ObservationsTab({ api, project }) {
-  const limit = 50;
-  const { data, error, offset, setOffset } = usePaged(api, "/api/observations", project, limit);
-  if (error) return <ErrorBanner msg={error} />;
-  if (!data) return <div className="empty">Loading…</div>;
-  if (data.items.length === 0) return <div className="empty">No observations.</div>;
-  return (
-    <div>
-      <table className="grid">
-        <thead>
-          <tr><th>Time</th><th>Tool</th><th>Args</th><th>Output</th><th>Project</th></tr>
-        </thead>
-        <tbody>
-          {data.items.map((o) => (
-            <tr key={o.id}>
-              <td className="nowrap muted small">{fmtTime(o.createdAtEpoch)}</td>
-              <td><span className={o.isError ? "badge badge-err" : "badge badge-ok"}>{o.toolName}</span></td>
-              <td><code>{o.args}</code></td>
-              <td><pre>{o.output}</pre></td>
-              <td>{o.project}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <Pager offset={offset} limit={limit} total={data.total} onChange={setOffset} />
-    </div>
-  );
-}
-
 function SummariesTab({ api, project }) {
   const limit = 20;
   const { data, error, offset, setOffset } = usePaged(api, "/api/sessions", project, limit);
@@ -446,7 +417,6 @@ function LogsTab({ api }) {
 
 const TABS = [
   ["activity", "Activity"],
-  ["observations", "Observations"],
   ["sessions", "Summaries"],
   ["agent-sessions", "Sessions"],
   ["search", "Search"],
@@ -483,7 +453,6 @@ export default function App() {
       </nav>
       <main>
         {tab === "activity" && <ActivityTab events={events} initial={initial} connected={connected} project={project} />}
-        {tab === "observations" && <ObservationsTab api={api} project={project} />}
         {tab === "sessions" && <SummariesTab api={api} project={project} />}
         {tab === "agent-sessions" && <SessionsTab api={api} />}
         {tab === "search" && <SearchTab api={api} project={project} />}
