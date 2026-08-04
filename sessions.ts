@@ -57,6 +57,11 @@ function hasSqlite3Cli(): boolean {
   }
 }
 
+// 单条记忆（总结）的删除命令：按主键 id 精确删除，无需路径转义（整数）；
+// FTS 索引由 sessions_ad 触发器自动同步。
+export function buildMemoryDeleteCmd(id: number, dbPath: string): string {
+  return `sqlite3 ${shellQuote(dbPath)} "PRAGMA busy_timeout=5000; DELETE FROM sessions WHERE id=${id};"`;
+}
 // 删除命令 = 删会话文件 + 清理 mem.db 中该会话的记忆（总结 + 观察）。
 // 用户复制 rm 命令时本能预期"痕迹都消失"；记忆存于独立数据库，必须一并删除。
 // SQL 字符串内单引号转义为 ''；外层双引号内无需转义（不经过 shell 的单引号层）。

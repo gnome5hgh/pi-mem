@@ -182,7 +182,7 @@ test("server SSE delivers broadcast frames", async () => {
 
 // ---------- agent sessions ----------
 
-import { listAgentSessions, buildPreview, buildDeleteCmd } from "./sessions.ts";
+import { listAgentSessions, buildPreview, buildDeleteCmd, buildMemoryDeleteCmd } from "./sessions.ts";
 
 function makeSessionDir(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "pimem-sess-"));
@@ -245,6 +245,11 @@ test("buildDeleteCmd combines rm + memory cleanup, falls back without sqlite3", 
   // 路径含单引号：SQL 字符串内转义为 ''
   const quote = buildDeleteCmd("/o'brien/s.jsonl", false, true, db);
   assert.ok(quote.includes("session_file='/o''brien/s.jsonl'"), "SQL single-quote escaping");
+});
+
+test("buildMemoryDeleteCmd targets a single summary by id", () => {
+  const cmd = buildMemoryDeleteCmd(42, "/data/mem.db");
+  assert.equal(cmd, `sqlite3 '/data/mem.db' "PRAGMA busy_timeout=5000; DELETE FROM sessions WHERE id=42;"`);
 });
 
 test("listAgentSessions marks current session and fallback-decodes dir name", () => {

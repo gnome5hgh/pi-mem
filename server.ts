@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { MemStore, Observation, SessionSummary } from "./store.ts";
 import { loadConfig, saveConfig, getDataDir, getAgentSessionsDir, log, type PiMemConfig } from "./config.ts";
 import { buildFtsMatch } from "./search.ts";
-import { listAgentSessions, buildPreview } from "./sessions.ts";
+import { listAgentSessions, buildPreview, buildMemoryDeleteCmd } from "./sessions.ts";
 
 export interface MemWebHandle {
   url: string;
@@ -289,7 +289,10 @@ export function startMemWebServer(opts: StartMemWebServerOptions): Promise<MemWe
       if (url.pathname === "/api/sessions" && method === "GET") {
         const p = parsePaging(url);
         const data = store.listSessions(p);
-        sendJson(res, 200, { ok: true, data: { ...data, offset: p.offset, limit: p.limit } });
+        // 每条总结附带单条删除命令（sqlite3 by id），供 Summaries 页“Copy delete cmd”使用。
+        const dbPath = join(getDataDir(), "mem.db");
+        const items = data.items.map((s) => ({ ...s, deleteCmd: buildMemoryDeleteCmd(s.id, dbPath) }));
+        sendJson(res, 200, { ok: true, data: { ...data, items, offset: p.offset, limit: p.limit } });
         return;
       }
       if (url.pathname === "/api/search" && method === "GET") {

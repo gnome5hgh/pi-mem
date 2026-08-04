@@ -115,6 +115,17 @@ function SummariesTab({ api, project }) {
   const limit = 20;
   const { data, error, offset, setOffset } = usePaged(api, "/api/sessions", project, limit);
   const [expanded, setExpanded] = useState({});
+  const [copiedId, setCopiedId] = useState(null);
+  async function copyDelete(s) {
+    try {
+      await navigator.clipboard.writeText(s.deleteCmd);
+      setCopiedId(s.id);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      setCopiedId("failed");
+      setTimeout(() => setCopiedId(null), 2000);
+    }
+  }
   if (error) return <ErrorBanner msg={error} />;
   if (!data) return <div className="empty">Loading…</div>;
   if (data.items.length === 0) return <div className="empty">No summaries yet.</div>;
@@ -135,6 +146,10 @@ function SummariesTab({ api, project }) {
                 <Field label="completed" text={s.completed} />
                 <Field label="next_steps" text={s.nextSteps} />
                 <div className="muted small">{s.sessionFile}</div>
+                <div className="sum-delete-row">
+                  <button onClick={() => copyDelete(s)}>{copiedId === s.id ? "✓ copied" : copiedId === "failed" ? "Copy failed" : "Copy delete cmd"}</button>
+                  <span className="muted small">deletes this summary from mem.db</span>
+                </div>
               </div>
             )}
           </div>
