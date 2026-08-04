@@ -1,6 +1,6 @@
 // src/sessions.ts
 // pi agent 会话文件只读访问：列表摘要 + 预览解析。零依赖（node:fs/path/child_process）。
-import { readdirSync, readFileSync, openSync, readSync, closeSync, statSync, existsSync } from "node:fs";
+import { readdirSync, openSync, readSync, closeSync, statSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 import { spawnSync } from "node:child_process";
 import { getAgentSessionsDir } from "./config.ts";
@@ -92,7 +92,7 @@ function decodeDirName(name: string): string {
   return inner.replace(/-/g, "/");
 }
 
-function scanSessionFile(file: string, currentSessionFile?: string): { meta: AgentSessionMeta; headerCwd: string } | null {
+function scanSessionFile(file: string, useTrash: boolean, currentSessionFile?: string): { meta: AgentSessionMeta; headerCwd: string } | null {
   const head = readHead(file);
   if (head === null) return null;
   const lines = head.split("\n");
@@ -115,7 +115,7 @@ function scanSessionFile(file: string, currentSessionFile?: string): { meta: Age
       messageCount: lines.length - 1, // 近似：64KB 内行数（含可能的半行）
       sizeBytes,
       resumeCmd: `pi --session ${shellQuote(file)}`,
-      deleteCmd: (hasTrashCli() ? "trash" : "rm") + " " + shellQuote(file),
+      deleteCmd: (useTrash ? "trash" : "rm") + " " + shellQuote(file),
       isCurrent: file === currentSessionFile,
     },
     headerCwd: typeof header.cwd === "string" ? header.cwd : "",
@@ -125,6 +125,7 @@ function scanSessionFile(file: string, currentSessionFile?: string): { meta: Age
 export function listAgentSessions(opts: { sessionDir?: string; currentSessionFile?: string } = {}): { projects: AgentProjectGroup[] } {
   const root = opts.sessionDir ?? getAgentSessionsDir();
   if (!existsSync(root)) return { projects: [] };
+  const useTrash = hasTrashCli(); // 每次 listAgentSessions 调用检测一次（spec 全局约束）
   const projects: AgentProjectGroup[] = [];
   for (const dirEntry of readdirSync(root, { withFileTypes: true })) {
     if (!dirEntry.isDirectory() || dirEntry.name === "subagent") continue;
@@ -134,7 +135,7 @@ export function listAgentSessions(opts: { sessionDir?: string; currentSessionFil
     for (const f of readdirSync(dir)) {
       if (!f.endsWith(".jsonl")) continue;
       const file = join(dir, f);
-      const scanned = scanSessionFile(file, opts.currentSessionFile);
+      const scanned = scanSessionFile(file, useTrash, opts.currentSessionFile);
       if (!scanned) continue;
       if (!headerCwd && scanned.headerCwd) headerCwd = scanned.headerCwd;
       sessions.push(scanned.meta);
