@@ -174,6 +174,21 @@ export default function (pi: ExtensionAPI) {
   // ---------- /mem commands ----------
   pi.registerCommand("mem", {
     description: "pi-mem memory: search | status | clear [project|all] | disable | enable | web [off]",
+    // Sub-command auto-completion for "/mem <prefix>" (structure-compatible with
+    // AutocompleteItem from @earendil-works/pi-tui; not imported to avoid a
+    // runtime dependency on that package).
+    getArgumentCompletions: (prefix: string): Array<{ value: string; label?: string }> | null => {
+      const items = [
+        { value: "search", label: "search <keywords> — FTS search memory" },
+        { value: "status", label: "status — show store stats" },
+        { value: "clear", label: "clear [all] — clear project memory" },
+        { value: "disable", label: "disable — turn off auto injection" },
+        { value: "enable", label: "enable — turn on auto injection" },
+        { value: "web", label: "web [off] — start/stop web UI" },
+      ];
+      const filtered = items.filter((i) => i.value.startsWith(prefix));
+      return filtered.length > 0 ? filtered : null;
+    },
     handler: async (args, ctx) => {
       const [sub, ...rest] = (args ?? "").trim().split(/\s+/);
       switch (sub) {
