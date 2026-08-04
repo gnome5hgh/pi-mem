@@ -79,7 +79,7 @@ pi-mem 的本地网页界面（仿 claude-mem 的 `localhost:37701` 前端），
   - `learned` 学到的关键事实/决定
   - `completed` 完成了什么
   - `next_steps` 下一步
-- 底部还有该总结对应的 `sessionFile`。
+- 底部还有该总结对应的 `sessionFile`，以及 **Copy delete cmd** 按钮：复制精确删除该条总结的命令（`sqlite3 ... DELETE FROM sessions WHERE id=<id>`，FTS 索引由触发器同步清理）到剪贴板，终端执行后该记忆从 Summaries / 搜索 / 注入中消失。
 
 **典型用法**：隔天回来，浏览 Summaries 快速回顾这个项目之前做到哪了。
 
