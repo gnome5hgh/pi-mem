@@ -227,7 +227,7 @@ function TimelineTab({ api, project }) {
   );
 }
 
-function SessionsTab({ api }) {
+function SessionsTab({ api, project }) {
   const [projects, setProjects] = useState(null);
   const [error, setError] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -267,13 +267,15 @@ function SessionsTab({ api }) {
 
   if (error) return <ErrorBanner msg={error} />;
   if (!projects) return <div className="empty">Loading…</div>;
-  const allSessions = projects.flatMap((p) => p.sessions);
+  // 与 Summaries 等页一致：按顶部项目下拉框过滤（下拉选项 = 项目名，会话分组名 = 目录 basename）
+  const visibleProjects = project === "all" ? projects : projects.filter((p) => p.name === project);
+  const allSessions = visibleProjects.flatMap((p) => p.sessions);
   const current = allSessions.find((s) => s.isCurrent);
   return (
     <div className="sessions-layout">
       <div className="sessions-list">
-        {projects.length === 0 && <div className="empty">No agent sessions found.</div>}
-        {projects.map((p) => (
+        {visibleProjects.length === 0 && <div className="empty">No agent sessions{project === "all" ? " found" : " for this project"}.</div>}
+        {visibleProjects.map((p) => (
           <div key={p.path}>
             <div className="sess-group-title">{p.name} <span className="muted small">({p.sessions.length})</span></div>
             {p.sessions.map((s) => (
@@ -454,7 +456,7 @@ export default function App() {
       <main>
         {tab === "activity" && <ActivityTab events={events} initial={initial} connected={connected} project={project} />}
         {tab === "sessions" && <SummariesTab api={api} project={project} />}
-        {tab === "agent-sessions" && <SessionsTab api={api} />}
+        {tab === "agent-sessions" && <SessionsTab api={api} project={project} />}
         {tab === "search" && <SearchTab api={api} project={project} />}
         {tab === "timeline" && <TimelineTab api={api} project={project} />}
         {tab === "projects" && <ProjectsTab api={api} />}
