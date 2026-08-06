@@ -497,23 +497,31 @@ test("runPrune deletes judged summaries, backs up, leaves recent observations", 
   const { store } = makeStore();
   const seeded = seedSessions(store, 3, "full");
   store.addObservation({ project: "p", sessionFile: "orphan", toolName: "Bash", args: "", output: "recent", isError: false });
-  const res = await runPrune({
-    store,
-    project: "p",
-    callLLM: async () => ({ deletions: [{ id: seeded[0].id, reason: "superseded" }], baseline: "still valid" }),
-  });
-  assert.equal(res.deleted, 1);
-  assert.equal(res.reasons.length, 1);
-  assert.equal(res.reasons[0].reason, "superseded");
-  assert.equal(store.listSessions({ project: "p" }).total, 2);
-  // 备份文件存在且包含被删记录
-  assert.ok(res.backedUpTo, "backup file path returned");
-  const fs = await import("node:fs");
-  const backup = JSON.parse(fs.readFileSync(res.backedUpTo!, "utf8"));
-  assert.equal(backup.rows.length, 1);
-  assert.equal(backup.rows[0].id, seeded[0].id);
-  // 近期观察不受 30 天阈值影响（孤儿清理的阈值语义由 Task 1 的 maxAgeDays 测试覆盖）
-  assert.equal(store.listObservations({ project: "p" }).total, 1, "recent observation untouched");
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
+  try {
+    const res = await runPrune({
+      store,
+      project: "p",
+      callLLM: async () => ({ deletions: [{ id: seeded[0].id, reason: "superseded" }], baseline: "still valid" }),
+    });
+    assert.equal(res.deleted, 1);
+    assert.equal(res.reasons.length, 1);
+    assert.equal(res.reasons[0].reason, "superseded");
+    assert.equal(store.listSessions({ project: "p" }).total, 2);
+    // 备份文件存在且包含被删记录
+    assert.ok(res.backedUpTo, "backup file path returned");
+    const fs = await import("node:fs");
+    const backup = JSON.parse(fs.readFileSync(res.backedUpTo!, "utf8"));
+    assert.equal(backup.rows.length, 1);
+    assert.equal(backup.rows[0].id, seeded[0].id);
+    // 近期观察不受 30 天阈值影响（孤儿清理的阈值语义由 Task 1 的 maxAgeDays 测试覆盖）
+    assert.equal(store.listObservations({ project: "p" }).total, 1, "recent observation untouched");
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
   store.close();
 });
 
@@ -521,17 +529,25 @@ test("runPrune rolling baseline: oversized memory goes batch-wise with baseline 
   const { store } = makeStore();
   // 造超预算数据：每条 learned ~270 字符，250 条 ≈ 68K 字符 > PRUNE_CHAR_BUDGET
   seedSessions(store, 250, "big");
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
   const prompts: string[] = [];
   let calls = 0;
-  await runPrune({
-    store,
-    project: "p",
-    callLLM: async (p) => {
-      prompts.push(p);
-      calls += 1;
-      return { deletions: [], baseline: `baseline-${calls}` };
-    },
-  });
+  try {
+    await runPrune({
+      store,
+      project: "p",
+      callLLM: async (p) => {
+        prompts.push(p);
+        calls += 1;
+        return { deletions: [], baseline: `baseline-${calls}` };
+      },
+    });
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
   assert.ok(calls > 1, "must batch when over budget");
   assert.ok(prompts[1].includes("baseline-1"), "second batch receives first batch's baseline");
   // First prompt holds only the first batch (30 items ≈ 11.4K chars), so the
