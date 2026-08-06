@@ -17,10 +17,10 @@ async function callLLMText(ctx: ExtensionContext, configuredModel: string, promp
   // Resolve model: configured override, else current session model
   let model = configuredModel ? getModel(configuredModel.split("/")[0], configuredModel.split("/")[1]) : undefined;
   if (!model && ctx.model) model = ctx.model;
-  if (!model) throw new Error("no model available for summarization");
+  if (!model) throw new Error("no model available");
 
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok || !auth.apiKey) throw new Error("no API key for summarization model");
+  if (!auth.ok || !auth.apiKey) throw new Error("no API key for model");
 
   const response = await complete(
     model,

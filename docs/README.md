@@ -27,6 +27,7 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 | `/mem status` | 查看记忆库状态（总结数量、库大小） |
 | `/mem clear` | 清空当前项目的记忆（二次确认） |
 | `/mem clear all` | 清空所有项目的记忆 |
+| `/mem prune [all]` | 用 LLM 审查并删除错误/过时/重复的记忆（当前项目；加 all 整理全部项目），删除前自动备份 |
 | `/mem disable` / `/mem enable` | 开关"自动注入"（搜索工具仍可用） |
 | `/mem web` | 启动 Web 前端（本地网页）并自动打开浏览器 |
 | `/mem web off` | 停止 Web 前端 |
@@ -35,6 +36,7 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 
 - **注入**：每次发消息自动带上前情提要；不想要可在 `settings.json` 设 `"enabled": false`
 - **总结**：每轮对话结束自动总结（不阻塞继续输入）
+- **自动整理**：设 `"pruneIntervalDays": N` 后，每次会话启动时检查距上次整理 ≥ N 天则后台自动 LLM 整理当前项目记忆（删除前自动备份；`state.json` 记录上次整理时间）
 - **搜索**：当任务涉及历史（"上次怎么改的"、"之前决定过什么"），LLM 会自己调 `mem_search`
 
 ### ③ 配置（`~/.pi-mem/settings.json`）
@@ -46,7 +48,8 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
   "maxObservationsInjected": 5,
   "enabled": true,
   "webPort": 37702,
-  "webEnabled": false
+  "webEnabled": false,
+  "pruneIntervalDays": 0
 }
 ```
 
@@ -58,6 +61,7 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 | `enabled` | `true` | 注入开关 |
 | `webPort` | `37702` | Web 前端端口（claude-mem 占用了 37701） |
 | `webEnabled` | `false` | 设为 `true` 时每个 pi 会话自动启动 Web 前端（`/mem web` 不受此开关影响） |
+| `pruneIntervalDays` | `0` | 自动整理间隔（天）；0 = 关闭。设为 N 则每次会话启动时检查距上次整理 ≥ N 天时后台自动整理当前项目 |
 
 ### ④ Web 前端（web UI）
 
@@ -131,6 +135,8 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 |------|------|
 | `~/.pi-mem/mem.db` | SQLite 记忆数据库（observations + sessions 表 + FTS5 全文索引） |
 | `~/.pi-mem/settings.json` | 配置 |
+| `~/.pi-mem/backups/` | prune 删除前的备份 JSON |
+| `~/.pi-mem/state.json` | 上次整理时间 lastPruneEpoch |
 | `~/.pi-mem/logs/pi-mem.log` | 运行日志 |
 | `扩展目录/ui/bundle.js` | Web 前端构建产物（静态资源，随扩展分发） |
 
@@ -150,7 +156,7 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 
 ```bash
 ln -sfn /Users/gnomeshgh/.volta/tools/image/packages/@earendil-works/pi-coding-agent/lib/node_modules/@earendil-works/pi-coding-agent/node_modules node_modules  # 仅首次：指向 pi 的 bundled 依赖（@earendil-works/pi-ai 等）
-node --test test.ts        # 21 个测试：store 数据访问 + server 路由/SSE + llm 解析 + 会话管理
+node --test test.ts        # 34 个测试：store 数据访问 + server 路由/SSE + llm 解析 + 会话管理 + prune + 配置
 ```
 
 源码结构：
@@ -162,6 +168,7 @@ src/
 ├── server.ts     # Web 前端 HTTP 服务（node:http + SSE + token 门控，零依赖）
 ├── sessions.ts   # pi agent 会话文件只读访问（列表摘要 + 预览解析，零依赖）
 ├── summarize.ts  # 增量会话总结（防并发、时间截点清理、失败重试）
+├── prune.ts      # 记忆整理：LLM 审查删除错误/过时/重复总结（分批+滚动基线，删除前备份）
 ├── inject.ts     # 上下文注入构建
 ├── search.ts     # FTS5 查询构建 + 结果格式化
 ├── llm.ts        # LLM 总结调用（默认当前模型，可配置覆盖）

@@ -59,6 +59,7 @@ export function extractDecisions(res: unknown): PruneDecision[] {
     if (!obj || !Array.isArray(obj.deletions)) return [];
     const out: PruneDecision[] = [];
     for (const d of obj.deletions) {
+      if (!d || typeof d !== "object") continue;
       const dd = d as { id?: unknown; reason?: unknown };
       if (typeof dd.id === "number" && typeof dd.reason === "string") {
         out.push({ id: dd.id, reason: dd.reason });
@@ -101,6 +102,12 @@ export async function runPrune(deps: {
   }
   all.sort((a, b) => a.createdAtEpoch - b.createdAtEpoch || a.id - b.id);
 
+  if (all.length === 0) {
+    // Nothing to review: still sweep orphan observations, skip the LLM call.
+    const orphanObservationsDeleted = store.deleteOrphanObservations(ORPHAN_OBSERVATION_MAX_AGE_DAYS);
+    return { project, deleted: 0, orphanObservationsDeleted, reasons: [], backedUpTo: null };
+  }
+
   // 2. LLM review: single full pass when compact input fits the budget,
   // otherwise ascending batches carrying a rolling baseline of still-valid
   // knowledge so cross-batch contradictions stay visible.
@@ -130,12 +137,16 @@ export async function runPrune(deps: {
     }
   }
 
-  // 3. backup before deleting
-  const ids = new Set(decisions.map((d) => d.id));
+  // 3. backup before deleting — decisions are scoped to the fetched rows
+  // (LLM ids are globally sequential; an id from another project or a row
+  // inserted after the fetch must never reach the delete) and deduped.
+  const deletable = new Set(all.map((s) => s.id));
+  const targets = decisions.filter((d) => deletable.has(d.id));
+  const ids = new Set(targets.map((d) => d.id));
   const backedUpTo = backupRows(all, ids);
 
   // 4. delete + 5. orphan observations
-  const deleted = store.deleteSessionsByIds(decisions.map((d) => d.id));
+  const deleted = store.deleteSessionsByIds([...ids]);
   const orphanObservationsDeleted = store.deleteOrphanObservations(ORPHAN_OBSERVATION_MAX_AGE_DAYS);
   return { project, deleted, orphanObservationsDeleted, reasons: decisions, backedUpTo };
 }

@@ -279,6 +279,10 @@ export default function (pi: ExtensionAPI) {
         }
         case "prune": {
           if (!store) { ctx.ui.notify("pi-mem store not available", "error"); return; }
+          if (rest[0] !== undefined && rest[0] !== "all") {
+            ctx.ui.notify("Usage: /mem prune [all]", "info");
+            return;
+          }
           const all = rest[0] === "all";
           const projects = resolvePruneTargets(store, ctx.cwd, all);
           if (projects.length === 0) {
@@ -287,6 +291,7 @@ export default function (pi: ExtensionAPI) {
           }
           ctx.ui.notify(`Pruning memory for: ${projects.join(", ")} (LLM review, deleted items are backed up)`, "info");
           const summary: string[] = [];
+          let anySuccess = false;
           for (const project of projects) {
             try {
               const res = await runPrune({
@@ -297,12 +302,13 @@ export default function (pi: ExtensionAPI) {
               for (const r of res.reasons) log("info", "pruned summary", { project, id: r.id, reason: r.reason });
               if (res.backedUpTo) log("info", "prune backup written", { path: res.backedUpTo });
               summary.push(`${project}: deleted ${res.deleted} summary(s)${res.orphanObservationsDeleted ? ` + ${res.orphanObservationsDeleted} orphan observation(s)` : ""}`);
+              anySuccess = true;
             } catch (err) {
               log("error", "prune failed", { project, error: err instanceof Error ? err.message : String(err) });
               summary.push(`${project}: FAILED (see log)`);
             }
           }
-          saveState({ lastPruneEpoch: Date.now() });
+          if (anySuccess) saveState({ lastPruneEpoch: Date.now() });
           ctx.ui.notify(`Prune done. ${summary.join("; ")}`, summary.some((s) => s.includes("FAILED")) ? "warning" : "info");
           return;
         }

@@ -472,6 +472,11 @@ test("extractDecisions validates ids and reasons", () => {
   assert.deepEqual(extractDecisions({ deletions: [{ id: 1, reason: "superseded" }, { id: "x", reason: "bad" }, { id: 3, reason: 42 }] }), [
     { id: 1, reason: "superseded" },
   ]);
+  // null/non-object entries are skipped, not batch-voiding
+  assert.deepEqual(extractDecisions({ deletions: [{ id: 1, reason: "good" }, null, { id: 2, reason: "good2" }] }), [
+    { id: 1, reason: "good" },
+    { id: 2, reason: "good2" },
+  ]);
   assert.deepEqual(extractDecisions({}), []);
   assert.deepEqual(extractDecisions(null), []);
   assert.deepEqual(extractDecisions("garbage"), []);
@@ -525,9 +530,73 @@ test("runPrune deletes judged summaries, backs up, leaves recent observations", 
   store.close();
 });
 
+test("runPrune ignores deletions targeting rows outside the fetched project", async () => {
+  const { store } = makeStore();
+  store.addSession({ project: "a", sessionFile: "s1", request: "q", investigated: "", learned: "la", completed: "", nextSteps: "", model: "m" });
+  const b = store.addSession({ project: "b", sessionFile: "s2", request: "q", investigated: "", learned: "lb", completed: "", nextSteps: "", model: "m" });
+  const res = await runPrune({
+    store,
+    project: "a",
+    callLLM: async () => ({ deletions: [{ id: b.id, reason: "wrong-project" }], baseline: "b1" }),
+  });
+  assert.equal(res.deleted, 0, "cross-project id must not be deleted");
+  assert.equal(res.backedUpTo, null, "no backup for un-deletable rows");
+  assert.equal(store.listSessions({ project: "b" }).total, 1, "project b's summary untouched");
+  assert.equal(store.listSessions({ project: "a" }).total, 1);
+  store.close();
+});
+
+test("runPrune empty project: skips the LLM call, no throw", async () => {
+  const { store } = makeStore();
+  const res = await runPrune({
+    store,
+    project: "p",
+    callLLM: async () => {
+      throw new Error("should not be called");
+    },
+  });
+  assert.equal(res.deleted, 0);
+  assert.equal(res.orphanObservationsDeleted, 0);
+  assert.deepEqual(res.reasons, []);
+  assert.equal(res.backedUpTo, null);
+  store.close();
+});
+
+test("runPrune failed batch LLM call: no throw, nothing deleted, baseline preserved", async () => {
+  const { store } = makeStore();
+  // 造超预算数据：250 条 ≈ 87.8K 字符 > PRUNE_CHAR_BUDGET
+  seedSessions(store, 250, "big");
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
+  const prompts: string[] = [];
+  let calls = 0;
+  try {
+    const res = await runPrune({
+      store,
+      project: "p",
+      callLLM: async (p) => {
+        prompts.push(p);
+        calls += 1;
+        if (calls === 2) throw new Error("llm down");
+        return { deletions: [], baseline: "b1-keep" };
+      },
+    });
+    assert.equal(res.deleted, 0);
+    assert.equal(res.reasons.length, 0);
+    assert.equal(res.backedUpTo, null);
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
+  assert.ok(calls >= 3, "later batches still run after a failed batch");
+  assert.ok(prompts[2].includes("b1-keep"), "failed batch keeps the previous baseline");
+  store.close();
+});
+
 test("runPrune rolling baseline: oversized memory goes batch-wise with baseline handoff", async () => {
   const { store } = makeStore();
-  // 造超预算数据：每条 learned ~270 字符，250 条 ≈ 68K 字符 > PRUNE_CHAR_BUDGET
+  // 造超预算数据：每条 learned ~270 字符，250 条 ≈ 87.8K 字符 > PRUNE_CHAR_BUDGET
   seedSessions(store, 250, "big");
   // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
   const prev = process.env.PI_MEM_DATA_DIR;
@@ -550,8 +619,9 @@ test("runPrune rolling baseline: oversized memory goes batch-wise with baseline 
   }
   assert.ok(calls > 1, "must batch when over budget");
   assert.ok(prompts[1].includes("baseline-1"), "second batch receives first batch's baseline");
-  // First prompt holds only the first batch (30 items ≈ 11.4K chars), so the
-  // "large payload" bound is per-batch, not the whole corpus (which is 87.8K).
+  // First prompt holds only the first batch (measured 10,574 chars; budget is
+  // 60,000), so the "large payload" bound is per-batch, not the whole corpus
+  // (measured 87,831 chars ≈ 87.8K).
   assert.ok(prompts[0].length > PRUNE_CHAR_BUDGET / 6, "first prompt carries a large payload");
   store.close();
 });
@@ -580,6 +650,20 @@ test("config: pruneIntervalDays validation and state.json round-trip", () => {
     assert.equal(getState().lastPruneEpoch, 0);
     saveState({ lastPruneEpoch: 123 });
     assert.equal(getState().lastPruneEpoch, 123);
+    // 损坏的 state.json → 回退默认
+    writeFileSync(join(dir, "state.json"), "not json", "utf8");
+    assert.equal(getState().lastPruneEpoch, 0);
+    // saveState 写入不存在的 data dir：mkdir 路径可用
+    const missingDir = join(tmpdir(), `pimem-cfg-missing-${Date.now()}`);
+    const prev2 = process.env.PI_MEM_DATA_DIR;
+    process.env.PI_MEM_DATA_DIR = missingDir;
+    try {
+      saveState({ lastPruneEpoch: 456 });
+      assert.equal(getState().lastPruneEpoch, 456);
+    } finally {
+      if (prev2 === undefined) delete process.env.PI_MEM_DATA_DIR;
+      else process.env.PI_MEM_DATA_DIR = prev2;
+    }
   } finally {
     if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
     else process.env.PI_MEM_DATA_DIR = prev;
