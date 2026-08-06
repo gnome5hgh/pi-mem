@@ -3,12 +3,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { platform } from "node:os";
 import { MemStore } from "./store.ts";
-import { loadConfig, saveConfig, log, getWebPort } from "./config.ts";
+import { loadConfig, saveConfig, log, getWebPort, getState, saveState } from "./config.ts";
 import { runSummarization } from "./summarize.ts";
 import { buildInjection } from "./inject.ts";
 import { buildFtsMatch, formatHits } from "./search.ts";
 import { listAgentSessions } from "./sessions.ts";
-import { callSummaryLLM } from "./llm.ts";
+import { callSummaryLLM, callLLMJSON } from "./llm.ts";
 import { startMemWebServer, resolveUiDir, type MemWebHandle } from "./server.ts";
 
 let store: MemStore | null = null;
@@ -37,6 +37,26 @@ export default function (pi: ExtensionAPI) {
       // Auto-start the web UI when webEnabled is set; `/mem web` works regardless.
       const config = loadConfig();
       if (config.webEnabled) void ensureWebServer();
+      if (config.pruneIntervalDays > 0) {
+        const state = getState();
+        const due = state.lastPruneEpoch === 0 || Date.now() - state.lastPruneEpoch >= config.pruneIntervalDays * 24 * 60 * 60 * 1000;
+        if (due && store) {
+          const project = store.getProjectName(ctx.cwd);
+          void (async () => {
+            try {
+              const res = await runPrune({
+                store: store!,
+                project,
+                callLLM: (prompt) => callLLMJSON(ctx, loadConfig().summaryModel, prompt),
+              });
+              saveState({ lastPruneEpoch: Date.now() });
+              log("info", "auto prune done", { project, deleted: res.deleted, orphanObservationsDeleted: res.orphanObservationsDeleted });
+            } catch (err) {
+              log("error", "auto prune failed", { project, error: err instanceof Error ? err.message : String(err) });
+            }
+          })();
+        }
+      }
       currentSessionFile = ctx.sessionManager.getSessionFile();
       web?.setCurrentSessionFile(currentSessionFile);
     } catch (err) {
@@ -174,7 +194,7 @@ export default function (pi: ExtensionAPI) {
 
   // ---------- /mem commands ----------
   pi.registerCommand("mem", {
-    description: "pi-mem memory: search | status | clear [project|all] | disable | enable | web [off]",
+    description: "pi-mem memory: search | status | clear [project|all] | disable | enable | prune [all] | web [off]",
     // Sub-command auto-completion for "/mem <prefix>" (structure-compatible with
     // AutocompleteItem from @earendil-works/pi-tui; not imported to avoid a
     // runtime dependency on that package).
@@ -184,6 +204,8 @@ export default function (pi: ExtensionAPI) {
         { value: "search", label: "search <keywords> — FTS search memory" },
         { value: "status", label: "status — show store stats" },
         { value: "clear", label: "clear [all] — clear project memory" },
+        { value: "prune", label: "prune — LLM-review and delete wrong/outdated memories (current project)" },
+        { value: "prune all", label: "prune all — LLM-review and delete wrong/outdated memories (all projects)" },
         { value: "disable", label: "disable — turn off auto injection" },
         { value: "enable", label: "enable — turn on auto injection" },
         { value: "web", label: "web [off] — start/stop web UI" },
@@ -255,6 +277,35 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify(`Cleared memory for ${target}`, "info");
           return;
         }
+        case "prune": {
+          if (!store) { ctx.ui.notify("pi-mem store not available", "error"); return; }
+          const all = rest[0] === "all";
+          const projects = resolvePruneTargets(store, ctx.cwd, all);
+          if (projects.length === 0) {
+            ctx.ui.notify("Nothing to prune.", "info");
+            return;
+          }
+          ctx.ui.notify(`Pruning memory for: ${projects.join(", ")} (LLM review, deleted items are backed up)`, "info");
+          const summary: string[] = [];
+          for (const project of projects) {
+            try {
+              const res = await runPrune({
+                store,
+                project,
+                callLLM: (prompt) => callLLMJSON(ctx, loadConfig().summaryModel, prompt),
+              });
+              for (const r of res.reasons) log("info", "pruned summary", { project, id: r.id, reason: r.reason });
+              if (res.backedUpTo) log("info", "prune backup written", { path: res.backedUpTo });
+              summary.push(`${project}: deleted ${res.deleted} summary(s)${res.orphanObservationsDeleted ? ` + ${res.orphanObservationsDeleted} orphan observation(s)` : ""}`);
+            } catch (err) {
+              log("error", "prune failed", { project, error: err instanceof Error ? err.message : String(err) });
+              summary.push(`${project}: FAILED (see log)`);
+            }
+          }
+          saveState({ lastPruneEpoch: Date.now() });
+          ctx.ui.notify(`Prune done. ${summary.join("; ")}`, summary.some((s) => s.includes("FAILED")) ? "warning" : "info");
+          return;
+        }
         case "disable": {
           const config = loadConfig();
           config.enabled = false;
@@ -299,7 +350,7 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         default:
-          ctx.ui.notify("Usage: /mem search <kw> | sessions | status | clear [all] | disable | enable | web [off]", "info");
+          ctx.ui.notify("Usage: /mem search <kw> | sessions | status | clear [all] | disable | enable | prune [all] | web [off]", "info");
       }
     },
   });
