@@ -5,6 +5,7 @@ import { platform } from "node:os";
 import { MemStore } from "./store.ts";
 import { loadConfig, saveConfig, log, getWebPort, getState, saveState } from "./config.ts";
 import { runSummarization } from "./summarize.ts";
+import { runPrune, resolvePruneTargets } from "./prune.ts";
 import { buildInjection } from "./inject.ts";
 import { buildFtsMatch, formatHits } from "./search.ts";
 import { listAgentSessions } from "./sessions.ts";
