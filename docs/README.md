@@ -149,6 +149,7 @@ pi-mem 是为 pi 开发的跨会话记忆扩展（源自 [claude-mem](https://gi
 运行测试（`node:test`，零依赖）：
 
 ```bash
+ln -sfn /Users/gnomeshgh/.volta/tools/image/packages/@earendil-works/pi-coding-agent/lib/node_modules node_modules  # 仅首次：指向 pi 的 bundled 依赖（@earendil-works/pi-ai 等）
 node --test test.ts        # 17 个测试：store 数据访问 + server 路由/SSE + 会话管理
 ```
 
