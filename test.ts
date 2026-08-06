@@ -93,6 +93,34 @@ test("getTimeline merges and sorts by epoch desc", () => {
   store.close();
 });
 
+test("deleteSessionsByIds removes rows and FTS index syncs", () => {
+  const { store } = makeStore();
+  const a = store.addSession({ project: "p", sessionFile: "s1", request: "hello world", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  const b = store.addSession({ project: "p", sessionFile: "s2", request: "hello world", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.equal(store.listSessions({}).total, 2);
+  assert.equal(store.deleteSessionsByIds([]), 0);
+  assert.equal(store.deleteSessionsByIds([a.id]), 1);
+  assert.equal(store.listSessions({}).total, 1);
+  // FTS 触发器同步：删除后搜索不再命中该条
+  const hits = store.searchFts("hello", { allProjects: true, limit: 10 });
+  assert.ok(hits.every((h) => h.kind !== "session" || h.id !== a.id));
+  assert.ok(hits.some((h) => h.kind === "session" && h.id === b.id));
+  store.close();
+});
+
+test("deleteOrphanObservations removes only rows older than maxAgeDays", () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "fresh", isError: false });
+  // maxAgeDays=0: cutoff=now，所有已插入观察的 epoch <= cutoff，全部删除
+  assert.equal(store.deleteOrphanObservations(0), 1);
+  assert.equal(store.listObservations({}).total, 0);
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "fresh2", isError: false });
+  // 极大 maxAge：cutoff 远在过去，不删任何
+  assert.equal(store.deleteOrphanObservations(1e9), 0);
+  assert.equal(store.listObservations({}).total, 1);
+  store.close();
+});
+
 // ---------- server ----------
 
 test("server token-gates all routes", async () => {

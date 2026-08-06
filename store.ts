@@ -419,4 +419,21 @@ export class MemStore {
     // everything at or before the cutoff is gone, everything after remains.
     this.db.prepare("DELETE FROM observations WHERE session_file = ? AND created_at_epoch <= ?").run(sessionFile, cutoffEpoch);
   }
+
+  deleteSessionsByIds(ids: number[]): number {
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => "?").join(",");
+    const res = this.db.prepare(`DELETE FROM sessions WHERE id IN (${placeholders})`).run(...ids);
+    return Number(res.changes);
+  }
+
+  // Observations are normally cleaned up right after each summarization, so
+  // any row older than maxAgeDays is orphaned (a session that never got
+  // summarized, or a summarization that kept failing). Delete them so stale
+  // residue does not linger forever.
+  deleteOrphanObservations(maxAgeDays: number): number {
+    const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+    const res = this.db.prepare("DELETE FROM observations WHERE created_at_epoch <= ?").run(cutoff);
+    return Number(res.changes);
+  }
 }
