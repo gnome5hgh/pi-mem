@@ -432,3 +432,110 @@ test("runSummarization skips writing when worthSaving is false, cleans observati
   assert.equal(store.listObservations({}).total, 0, "observations must still be cleaned");
   store.close();
 });
+
+// ---------- prune ----------
+
+import { runPrune, buildPrunePrompt, extractDecisions, extractBaseline, resolvePruneTargets, compactSummary, PRUNE_CHAR_BUDGET } from "./prune.ts";
+
+function seedSessions(store: MemStore, n: number, prefix: string): Array<{ id: number }> {
+  const ids: Array<{ id: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const s = store.addSession({ project: "p", sessionFile: `s${i}`, request: `${prefix} request ${i}`, investigated: "", learned: `${prefix} learned ${i}`.repeat(20), completed: "", nextSteps: "", model: "m" });
+    ids.push({ id: s.id });
+  }
+  return ids;
+}
+
+test("compactSummary formats id/date/truncated fields", () => {
+  const { store } = makeStore();
+  const s = store.addSession({ project: "p", sessionFile: "s", request: "r".repeat(300), investigated: "", learned: "l".repeat(500), completed: "", nextSteps: "", model: "m" });
+  const c = compactSummary(s);
+  assert.ok(c.startsWith(`id=${s.id} date=`), "starts with id and date");
+  assert.ok(c.includes("request="), "contains request");
+  assert.ok(c.length < 500, "compact output is bounded");
+  store.close();
+});
+
+test("buildPrunePrompt lists ids and appends baseline", () => {
+  const items = [
+    { id: 1, date: "2026-08-01", request: "fix auth", learned: "used JWT" },
+    { id: 2, date: "2026-08-02", request: "migrate db", learned: "moved to sqlite" },
+  ];
+  const p1 = buildPrunePrompt(items, null);
+  assert.ok(p1.includes("id=1") && p1.includes("id=2"));
+  assert.ok(!p1.includes("baseline-"), "no baseline section when null");
+  const p2 = buildPrunePrompt(items, "baseline-123");
+  assert.ok(p2.includes("baseline-123"), "baseline carried into prompt");
+});
+
+test("extractDecisions validates ids and reasons", () => {
+  assert.deepEqual(extractDecisions({ deletions: [{ id: 1, reason: "superseded" }, { id: "x", reason: "bad" }, { id: 3, reason: 42 }] }), [
+    { id: 1, reason: "superseded" },
+  ]);
+  assert.deepEqual(extractDecisions({}), []);
+  assert.deepEqual(extractDecisions(null), []);
+  assert.deepEqual(extractDecisions("garbage"), []);
+});
+
+test("extractBaseline falls back to previous baseline", () => {
+  assert.equal(extractBaseline({ baseline: "b1" }, "old"), "b1");
+  assert.equal(extractBaseline({ baseline: "" }, "old"), "old");
+  assert.equal(extractBaseline({}, "old"), "old");
+  assert.equal(extractBaseline(null, "old"), "old");
+});
+
+test("resolvePruneTargets: current project vs all", () => {
+  const { store } = makeStore();
+  store.addSession({ project: "a", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  store.addSession({ project: "b", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.deepEqual(resolvePruneTargets(store, "/work/a", false), ["a"]);
+  assert.deepEqual(resolvePruneTargets(store, "/work/a", true), ["a", "b"]);
+  store.close();
+});
+
+test("runPrune deletes judged summaries, backs up, leaves recent observations", async () => {
+  const { store } = makeStore();
+  const seeded = seedSessions(store, 3, "full");
+  store.addObservation({ project: "p", sessionFile: "orphan", toolName: "Bash", args: "", output: "recent", isError: false });
+  const res = await runPrune({
+    store,
+    project: "p",
+    callLLM: async () => ({ deletions: [{ id: seeded[0].id, reason: "superseded" }], baseline: "still valid" }),
+  });
+  assert.equal(res.deleted, 1);
+  assert.equal(res.reasons.length, 1);
+  assert.equal(res.reasons[0].reason, "superseded");
+  assert.equal(store.listSessions({ project: "p" }).total, 2);
+  // 备份文件存在且包含被删记录
+  assert.ok(res.backedUpTo, "backup file path returned");
+  const fs = await import("node:fs");
+  const backup = JSON.parse(fs.readFileSync(res.backedUpTo!, "utf8"));
+  assert.equal(backup.rows.length, 1);
+  assert.equal(backup.rows[0].id, seeded[0].id);
+  // 近期观察不受 30 天阈值影响（孤儿清理的阈值语义由 Task 1 的 maxAgeDays 测试覆盖）
+  assert.equal(store.listObservations({ project: "p" }).total, 1, "recent observation untouched");
+  store.close();
+});
+
+test("runPrune rolling baseline: oversized memory goes batch-wise with baseline handoff", async () => {
+  const { store } = makeStore();
+  // 造超预算数据：每条 learned ~270 字符，250 条 ≈ 68K 字符 > PRUNE_CHAR_BUDGET
+  seedSessions(store, 250, "big");
+  const prompts: string[] = [];
+  let calls = 0;
+  await runPrune({
+    store,
+    project: "p",
+    callLLM: async (p) => {
+      prompts.push(p);
+      calls += 1;
+      return { deletions: [], baseline: `baseline-${calls}` };
+    },
+  });
+  assert.ok(calls > 1, "must batch when over budget");
+  assert.ok(prompts[1].includes("baseline-1"), "second batch receives first batch's baseline");
+  // First prompt holds only the first batch (30 items ≈ 11.4K chars), so the
+  // "large payload" bound is per-batch, not the whole corpus (which is 87.8K).
+  assert.ok(prompts[0].length > PRUNE_CHAR_BUDGET / 6, "first prompt carries a large payload");
+  store.close();
+});
