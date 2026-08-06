@@ -555,3 +555,33 @@ test("runPrune rolling baseline: oversized memory goes batch-wise with baseline 
   assert.ok(prompts[0].length > PRUNE_CHAR_BUDGET / 6, "first prompt carries a large payload");
   store.close();
 });
+
+// ---------- config ----------
+
+import { loadConfig, saveConfig, getState, saveState } from "./config.ts";
+
+test("config: pruneIntervalDays validation and state.json round-trip", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pimem-cfg-"));
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = dir;
+  try {
+    // 文件不存在时创建的默认配置
+    const def = loadConfig();
+    assert.equal(def.pruneIntervalDays, 0);
+    // 非法值回退默认
+    saveConfig({ ...def, pruneIntervalDays: -5 });
+    assert.equal(loadConfig().pruneIntervalDays, 0);
+    saveConfig({ ...def, pruneIntervalDays: 1.5 });
+    assert.equal(loadConfig().pruneIntervalDays, 0);
+    // 合法值生效
+    saveConfig({ ...def, pruneIntervalDays: 3 });
+    assert.equal(loadConfig().pruneIntervalDays, 3);
+    // state round-trip
+    assert.equal(getState().lastPruneEpoch, 0);
+    saveState({ lastPruneEpoch: 123 });
+    assert.equal(getState().lastPruneEpoch, 123);
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
+});
