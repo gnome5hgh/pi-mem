@@ -376,3 +376,32 @@ test("server /api/sessions routes: token-gated, list, preview, errors", async ()
     else process.env.PI_AGENT_SESSIONS_DIR = prev;
   }
 });
+
+// ---------- llm ----------
+
+import { parseSummary, extractJSON } from "./llm.ts";
+
+test("parseSummary defaults worthSaving to true and reads skip_reason", () => {
+  // 字段缺失 → 默认保存
+  const minimal = parseSummary('{"request":"q","learned":"l"}');
+  assert.equal(minimal.worthSaving, true);
+  assert.equal(minimal.skipReason, "");
+  // 显式 false + 理由
+  const skip = parseSummary('{"worth_saving":false,"skip_reason":"chit-chat","request":"hi"}');
+  assert.equal(skip.worthSaving, false);
+  assert.equal(skip.skipReason, "chit-chat");
+  // 非 JSON → 默认保存
+  const garbage = parseSummary("no json here");
+  assert.equal(garbage.worthSaving, true);
+  assert.equal(garbage.request, "");
+  // worth_saving 类型非法 → 默认 true
+  const bad = parseSummary('{"worth_saving":"yes","request":"q"}');
+  assert.equal(bad.worthSaving, true);
+});
+
+test("extractJSON pulls the first JSON object or throws", () => {
+  const obj = extractJSON('prefix text {"a":1} suffix');
+  assert.deepEqual(obj, { a: 1 });
+  assert.throws(() => extractJSON("no braces"), /no JSON/);
+  assert.throws(() => extractJSON('{"a":'), /JSON/);
+});
