@@ -14,6 +14,8 @@ export interface SummaryDeps {
     learned: string;
     completed: string;
     nextSteps: string;
+    worthSaving: boolean;
+    skipReason: string;
   }>;
 }
 
@@ -30,6 +32,7 @@ export function buildSummaryPrompt(
     "Summarize this pi coding session for future resumption.",
     "Output ONLY a JSON object with keys: request, investigated, learned, completed, next_steps.",
     "request: what the user asked. investigated: what was explored. learned: key facts/decisions. completed: what finished. next_steps: what remains.",
+    "Also include worth_saving: true if this exchange contains reusable knowledge, decisions, or progress worth remembering for future sessions; worth_saving: false with a skip_reason if it is only chit-chat, greetings, one-off Q&A, or inconclusive debugging.",
     "",
     "Tool observations:",
     obsText || "(none)",
@@ -67,6 +70,13 @@ async function doSummarize(deps: SummaryDeps): Promise<SessionSummary | null> {
       conversationText,
     );
     const result = await callLLM(prompt, summaryModel);
+    if (!result.worthSaving) {
+      // Not worth remembering: skip the insert, but still clean this round's
+      // observations so worthless residue does not linger in Activity/Search.
+      store.deleteObservationsBefore(sessionFile, summarizeStart);
+      log("info", "summary skipped (not worth saving)", { sessionFile, reason: result.skipReason });
+      return null;
+    }
     // The inserted row (from store.addSession's RETURNING) doubles as the SSE
     // broadcast payload — the caller reports it to the web UI.
     const row = store.addSession({

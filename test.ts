@@ -405,3 +405,30 @@ test("extractJSON pulls the first JSON object or throws", () => {
   assert.throws(() => extractJSON("no braces"), /no JSON/);
   assert.throws(() => extractJSON('{"a":'), /JSON/);
 });
+
+// ---------- summarize ----------
+
+import { runSummarization, buildSummaryPrompt } from "./summarize.ts";
+
+test("buildSummaryPrompt asks for worth_saving", () => {
+  const prompt = buildSummaryPrompt([], "hello");
+  assert.ok(prompt.includes("worth_saving"), "prompt must ask for worth_saving");
+  assert.ok(prompt.includes("skip_reason"), "prompt must ask for skip_reason");
+});
+
+test("runSummarization skips writing when worthSaving is false, cleans observations", async () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "noise", isError: false });
+  const row = await runSummarization({
+    store,
+    project: "p",
+    sessionFile: "s",
+    summaryModel: "",
+    getConversationText: () => "hi",
+    callLLM: async () => ({ request: "q", investigated: "", learned: "", completed: "", nextSteps: "", worthSaving: false, skipReason: "chit-chat" }),
+  });
+  assert.equal(row, null, "skipped summary must not insert a row");
+  assert.equal(store.listSessions({}).total, 0);
+  assert.equal(store.listObservations({}).total, 0, "observations must still be cleaned");
+  store.close();
+});
