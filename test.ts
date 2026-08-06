@@ -93,6 +93,34 @@ test("getTimeline merges and sorts by epoch desc", () => {
   store.close();
 });
 
+test("deleteSessionsByIds removes rows and FTS index syncs", () => {
+  const { store } = makeStore();
+  const a = store.addSession({ project: "p", sessionFile: "s1", request: "hello world", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  const b = store.addSession({ project: "p", sessionFile: "s2", request: "hello world", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.equal(store.listSessions({}).total, 2);
+  assert.equal(store.deleteSessionsByIds([]), 0);
+  assert.equal(store.deleteSessionsByIds([a.id]), 1);
+  assert.equal(store.listSessions({}).total, 1);
+  // FTS 触发器同步：删除后搜索不再命中该条
+  const hits = store.searchFts("hello", { allProjects: true, limit: 10 });
+  assert.ok(hits.every((h) => h.kind !== "session" || h.id !== a.id));
+  assert.ok(hits.some((h) => h.kind === "session" && h.id === b.id));
+  store.close();
+});
+
+test("deleteOrphanObservations removes only rows older than maxAgeDays", () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "fresh", isError: false });
+  // maxAgeDays=0: cutoff=now，所有已插入观察的 epoch <= cutoff，全部删除
+  assert.equal(store.deleteOrphanObservations(0), 1);
+  assert.equal(store.listObservations({}).total, 0);
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "fresh2", isError: false });
+  // 极大 maxAge：cutoff 远在过去，不删任何
+  assert.equal(store.deleteOrphanObservations(1e9), 0);
+  assert.equal(store.listObservations({}).total, 1);
+  store.close();
+});
+
 // ---------- server ----------
 
 test("server token-gates all routes", async () => {
@@ -346,5 +374,298 @@ test("server /api/sessions routes: token-gated, list, preview, errors", async ()
     store.close();
     if (prev === undefined) delete process.env.PI_AGENT_SESSIONS_DIR;
     else process.env.PI_AGENT_SESSIONS_DIR = prev;
+  }
+});
+
+// ---------- llm ----------
+
+import { parseSummary, extractJSON } from "./llm.ts";
+
+test("parseSummary defaults worthSaving to true and reads skip_reason", () => {
+  // 字段缺失 → 默认保存
+  const minimal = parseSummary('{"request":"q","learned":"l"}');
+  assert.equal(minimal.worthSaving, true);
+  assert.equal(minimal.skipReason, "");
+  // 显式 false + 理由
+  const skip = parseSummary('{"worth_saving":false,"skip_reason":"chit-chat","request":"hi"}');
+  assert.equal(skip.worthSaving, false);
+  assert.equal(skip.skipReason, "chit-chat");
+  // 非 JSON → 默认保存
+  const garbage = parseSummary("no json here");
+  assert.equal(garbage.worthSaving, true);
+  assert.equal(garbage.request, "");
+  // worth_saving 类型非法 → 默认 true
+  const bad = parseSummary('{"worth_saving":"yes","request":"q"}');
+  assert.equal(bad.worthSaving, true);
+});
+
+test("extractJSON pulls the first JSON object or throws", () => {
+  const obj = extractJSON('prefix text {"a":1} suffix');
+  assert.deepEqual(obj, { a: 1 });
+  assert.throws(() => extractJSON("no braces"), /no JSON/);
+  assert.throws(() => extractJSON('{"a":'), /JSON/);
+});
+
+// ---------- summarize ----------
+
+import { runSummarization, buildSummaryPrompt } from "./summarize.ts";
+
+test("buildSummaryPrompt asks for worth_saving", () => {
+  const prompt = buildSummaryPrompt([], "hello");
+  assert.ok(prompt.includes("worth_saving"), "prompt must ask for worth_saving");
+  assert.ok(prompt.includes("skip_reason"), "prompt must ask for skip_reason");
+});
+
+test("runSummarization skips writing when worthSaving is false, cleans observations", async () => {
+  const { store } = makeStore();
+  store.addObservation({ project: "p", sessionFile: "s", toolName: "Bash", args: "", output: "noise", isError: false });
+  const row = await runSummarization({
+    store,
+    project: "p",
+    sessionFile: "s",
+    summaryModel: "",
+    getConversationText: () => "hi",
+    callLLM: async () => ({ request: "q", investigated: "", learned: "", completed: "", nextSteps: "", worthSaving: false, skipReason: "chit-chat" }),
+  });
+  assert.equal(row, null, "skipped summary must not insert a row");
+  assert.equal(store.listSessions({}).total, 0);
+  assert.equal(store.listObservations({}).total, 0, "observations must still be cleaned");
+  store.close();
+});
+
+// ---------- prune ----------
+
+import { runPrune, buildPrunePrompt, extractDecisions, extractBaseline, resolvePruneTargets, compactSummary, PRUNE_CHAR_BUDGET } from "./prune.ts";
+
+function seedSessions(store: MemStore, n: number, prefix: string): Array<{ id: number }> {
+  const ids: Array<{ id: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const s = store.addSession({ project: "p", sessionFile: `s${i}`, request: `${prefix} request ${i}`, investigated: "", learned: `${prefix} learned ${i}`.repeat(20), completed: "", nextSteps: "", model: "m" });
+    ids.push({ id: s.id });
+  }
+  return ids;
+}
+
+test("compactSummary formats id/date/truncated fields", () => {
+  const { store } = makeStore();
+  const s = store.addSession({ project: "p", sessionFile: "s", request: "r".repeat(300), investigated: "", learned: "l".repeat(500), completed: "", nextSteps: "", model: "m" });
+  const c = compactSummary(s);
+  assert.ok(c.startsWith(`id=${s.id} date=`), "starts with id and date");
+  assert.ok(c.includes("request="), "contains request");
+  assert.ok(c.length < 500, "compact output is bounded");
+  store.close();
+});
+
+test("buildPrunePrompt lists ids and appends baseline", () => {
+  const items = [
+    { id: 1, date: "2026-08-01", request: "fix auth", learned: "used JWT" },
+    { id: 2, date: "2026-08-02", request: "migrate db", learned: "moved to sqlite" },
+  ];
+  const p1 = buildPrunePrompt(items, null);
+  assert.ok(p1.includes("id=1") && p1.includes("id=2"));
+  assert.ok(!p1.includes("baseline-"), "no baseline section when null");
+  const p2 = buildPrunePrompt(items, "baseline-123");
+  assert.ok(p2.includes("baseline-123"), "baseline carried into prompt");
+});
+
+test("extractDecisions validates ids and reasons", () => {
+  assert.deepEqual(extractDecisions({ deletions: [{ id: 1, reason: "superseded" }, { id: "x", reason: "bad" }, { id: 3, reason: 42 }] }), [
+    { id: 1, reason: "superseded" },
+  ]);
+  // null/non-object entries are skipped, not batch-voiding
+  assert.deepEqual(extractDecisions({ deletions: [{ id: 1, reason: "good" }, null, { id: 2, reason: "good2" }] }), [
+    { id: 1, reason: "good" },
+    { id: 2, reason: "good2" },
+  ]);
+  assert.deepEqual(extractDecisions({}), []);
+  assert.deepEqual(extractDecisions(null), []);
+  assert.deepEqual(extractDecisions("garbage"), []);
+});
+
+test("extractBaseline falls back to previous baseline", () => {
+  assert.equal(extractBaseline({ baseline: "b1" }, "old"), "b1");
+  assert.equal(extractBaseline({ baseline: "" }, "old"), "old");
+  assert.equal(extractBaseline({}, "old"), "old");
+  assert.equal(extractBaseline(null, "old"), "old");
+});
+
+test("resolvePruneTargets: current project vs all", () => {
+  const { store } = makeStore();
+  store.addSession({ project: "a", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  store.addSession({ project: "b", sessionFile: "s", request: "q", investigated: "", learned: "", completed: "", nextSteps: "", model: "m" });
+  assert.deepEqual(resolvePruneTargets(store, "/work/a", false), ["a"]);
+  assert.deepEqual(resolvePruneTargets(store, "/work/a", true), ["a", "b"]);
+  store.close();
+});
+
+test("runPrune deletes judged summaries, backs up, leaves recent observations", async () => {
+  const { store } = makeStore();
+  const seeded = seedSessions(store, 3, "full");
+  store.addObservation({ project: "p", sessionFile: "orphan", toolName: "Bash", args: "", output: "recent", isError: false });
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
+  try {
+    const res = await runPrune({
+      store,
+      project: "p",
+      callLLM: async () => ({ deletions: [{ id: seeded[0].id, reason: "superseded" }], baseline: "still valid" }),
+    });
+    assert.equal(res.deleted, 1);
+    assert.equal(res.reasons.length, 1);
+    assert.equal(res.reasons[0].reason, "superseded");
+    assert.equal(store.listSessions({ project: "p" }).total, 2);
+    // 备份文件存在且包含被删记录
+    assert.ok(res.backedUpTo, "backup file path returned");
+    const fs = await import("node:fs");
+    const backup = JSON.parse(fs.readFileSync(res.backedUpTo!, "utf8"));
+    assert.equal(backup.rows.length, 1);
+    assert.equal(backup.rows[0].id, seeded[0].id);
+    // 近期观察不受 30 天阈值影响（孤儿清理的阈值语义由 Task 1 的 maxAgeDays 测试覆盖）
+    assert.equal(store.listObservations({ project: "p" }).total, 1, "recent observation untouched");
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
+  store.close();
+});
+
+test("runPrune ignores deletions targeting rows outside the fetched project", async () => {
+  const { store } = makeStore();
+  store.addSession({ project: "a", sessionFile: "s1", request: "q", investigated: "", learned: "la", completed: "", nextSteps: "", model: "m" });
+  const b = store.addSession({ project: "b", sessionFile: "s2", request: "q", investigated: "", learned: "lb", completed: "", nextSteps: "", model: "m" });
+  const res = await runPrune({
+    store,
+    project: "a",
+    callLLM: async () => ({ deletions: [{ id: b.id, reason: "wrong-project" }], baseline: "b1" }),
+  });
+  assert.equal(res.deleted, 0, "cross-project id must not be deleted");
+  assert.equal(res.backedUpTo, null, "no backup for un-deletable rows");
+  assert.equal(store.listSessions({ project: "b" }).total, 1, "project b's summary untouched");
+  assert.equal(store.listSessions({ project: "a" }).total, 1);
+  store.close();
+});
+
+test("runPrune empty project: skips the LLM call, no throw", async () => {
+  const { store } = makeStore();
+  const res = await runPrune({
+    store,
+    project: "p",
+    callLLM: async () => {
+      throw new Error("should not be called");
+    },
+  });
+  assert.equal(res.deleted, 0);
+  assert.equal(res.orphanObservationsDeleted, 0);
+  assert.deepEqual(res.reasons, []);
+  assert.equal(res.backedUpTo, null);
+  store.close();
+});
+
+test("runPrune failed batch LLM call: no throw, nothing deleted, baseline preserved", async () => {
+  const { store } = makeStore();
+  // 造超预算数据：250 条 ≈ 87.8K 字符 > PRUNE_CHAR_BUDGET
+  seedSessions(store, 250, "big");
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
+  const prompts: string[] = [];
+  let calls = 0;
+  try {
+    const res = await runPrune({
+      store,
+      project: "p",
+      callLLM: async (p) => {
+        prompts.push(p);
+        calls += 1;
+        if (calls === 2) throw new Error("llm down");
+        return { deletions: [], baseline: "b1-keep" };
+      },
+    });
+    assert.equal(res.deleted, 0);
+    assert.equal(res.reasons.length, 0);
+    assert.equal(res.backedUpTo, null);
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
+  assert.ok(calls >= 3, "later batches still run after a failed batch");
+  assert.ok(prompts[2].includes("b1-keep"), "failed batch keeps the previous baseline");
+  store.close();
+});
+
+test("runPrune rolling baseline: oversized memory goes batch-wise with baseline handoff", async () => {
+  const { store } = makeStore();
+  // 造超预算数据：每条 learned ~270 字符，250 条 ≈ 87.8K 字符 > PRUNE_CHAR_BUDGET
+  seedSessions(store, 250, "big");
+  // Point getDataDir() at a temp dir so backups never pollute ~/.pi-mem.
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = mkdtempSync(join(tmpdir(), "pimem-prune-"));
+  const prompts: string[] = [];
+  let calls = 0;
+  try {
+    await runPrune({
+      store,
+      project: "p",
+      callLLM: async (p) => {
+        prompts.push(p);
+        calls += 1;
+        return { deletions: [], baseline: `baseline-${calls}` };
+      },
+    });
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
+  }
+  assert.ok(calls > 1, "must batch when over budget");
+  assert.ok(prompts[1].includes("baseline-1"), "second batch receives first batch's baseline");
+  // First prompt holds only the first batch (measured 10,574 chars; budget is
+  // 60,000), so the "large payload" bound is per-batch, not the whole corpus
+  // (measured 87,831 chars ≈ 87.8K).
+  assert.ok(prompts[0].length > PRUNE_CHAR_BUDGET / 6, "first prompt carries a large payload");
+  store.close();
+});
+
+// ---------- config ----------
+
+import { loadConfig, saveConfig, getState, saveState } from "./config.ts";
+
+test("config: pruneIntervalDays validation and state.json round-trip", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pimem-cfg-"));
+  const prev = process.env.PI_MEM_DATA_DIR;
+  process.env.PI_MEM_DATA_DIR = dir;
+  try {
+    // 文件不存在时创建的默认配置
+    const def = loadConfig();
+    assert.equal(def.pruneIntervalDays, 0);
+    // 非法值回退默认
+    saveConfig({ ...def, pruneIntervalDays: -5 });
+    assert.equal(loadConfig().pruneIntervalDays, 0);
+    saveConfig({ ...def, pruneIntervalDays: 1.5 });
+    assert.equal(loadConfig().pruneIntervalDays, 0);
+    // 合法值生效
+    saveConfig({ ...def, pruneIntervalDays: 3 });
+    assert.equal(loadConfig().pruneIntervalDays, 3);
+    // state round-trip
+    assert.equal(getState().lastPruneEpoch, 0);
+    saveState({ lastPruneEpoch: 123 });
+    assert.equal(getState().lastPruneEpoch, 123);
+    // 损坏的 state.json → 回退默认
+    writeFileSync(join(dir, "state.json"), "not json", "utf8");
+    assert.equal(getState().lastPruneEpoch, 0);
+    // saveState 写入不存在的 data dir：mkdir 路径可用
+    const missingDir = join(tmpdir(), `pimem-cfg-missing-${Date.now()}`);
+    const prev2 = process.env.PI_MEM_DATA_DIR;
+    process.env.PI_MEM_DATA_DIR = missingDir;
+    try {
+      saveState({ lastPruneEpoch: 456 });
+      assert.equal(getState().lastPruneEpoch, 456);
+    } finally {
+      if (prev2 === undefined) delete process.env.PI_MEM_DATA_DIR;
+      else process.env.PI_MEM_DATA_DIR = prev2;
+    }
+  } finally {
+    if (prev === undefined) delete process.env.PI_MEM_DATA_DIR;
+    else process.env.PI_MEM_DATA_DIR = prev;
   }
 });
